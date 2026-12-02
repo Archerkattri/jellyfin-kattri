@@ -51,7 +51,7 @@ pub(crate) fn status_line(status: &UpdateStatus) -> Option<String> {
             ids::UPDATE_STATUS_APPLYING,
             &[("version", version.as_str())],
         ),
-        UpdateStatus::Applied { version, .. } => {
+        UpdateStatus::Staged { version, .. } => {
             ui_text_args(ids::UPDATE_STATUS_APPLIED, &[("version", version.as_str())])
         }
         UpdateStatus::Failed {
@@ -137,7 +137,7 @@ pub(crate) fn show(ui: &mut Ui, app: &mut KattriApp) {
         return;
     };
     ui.label(line);
-    if let UpdateStatus::Applied { .. } = app.update.status
+    if let UpdateStatus::Staged { .. } = app.update.status
         && ui.button(ui_text(ids::UPDATE_BUTTON_ROLL_BACK)).clicked()
     {
         app.rollback_update();
@@ -317,13 +317,13 @@ mod tests {
 
     #[test]
     fn applied_line_does_not_claim_the_app_was_replaced() {
-        let line = status_line(&UpdateStatus::Applied {
+        let line = status_line(&UpdateStatus::Staged {
             version: "1.1.0".to_owned(),
             store_dir: PathBuf::from("store"),
         })
         .expect("line");
         assert!(line.contains("update store"));
-        assert!(!line.contains("installed"));
+        assert!(line.contains("not been activated or confirmed healthy"));
     }
 
     #[test]

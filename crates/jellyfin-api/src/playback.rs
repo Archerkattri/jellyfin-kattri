@@ -99,7 +99,7 @@ impl PlaybackInfoRequest {
         let allow_direct = !overrides.force_transcode;
         Self {
             max_streaming_bitrate: bitrate,
-            device_profile: Some(device_profile),
+            device_profile: Some(device_profile.with_bitrate_cap(overrides.max_streaming_bitrate)),
             enable_direct_play: Some(allow_direct),
             enable_direct_stream: Some(allow_direct),
             enable_transcoding: Some(true),
@@ -507,5 +507,32 @@ mod request_override_tests {
         );
         let bounded = serde_json::to_value(bounded).expect("serialize request");
         assert_eq!(bounded["MaxStreamingBitrate"], i32::MAX);
+    }
+
+    #[test]
+    fn explicit_cap_reaches_request_and_device_profile() {
+        let request = PlaybackInfoRequest::for_mpv_profile(
+            crate::baseline_device_profile(),
+            PlaybackRequestOverrides {
+                max_streaming_bitrate: Some(15_000_000),
+                force_transcode: false,
+            },
+        );
+        let json = serde_json::to_value(request).expect("serialize request");
+        assert_eq!(json["MaxStreamingBitrate"], 15_000_000);
+        assert_eq!(json["DeviceProfile"]["MaxStreamingBitrate"], 15_000_000);
+        assert_eq!(json["DeviceProfile"]["MaxStaticBitrate"], 15_000_000);
+
+        let original = PlaybackInfoRequest::for_mpv_profile(
+            crate::baseline_device_profile(),
+            PlaybackRequestOverrides {
+                max_streaming_bitrate: Some(0),
+                force_transcode: false,
+            },
+        );
+        let json = serde_json::to_value(original).expect("serialize request");
+        assert!(json.get("MaxStreamingBitrate").is_none());
+        assert!(json["DeviceProfile"].get("MaxStreamingBitrate").is_none());
+        assert!(json["DeviceProfile"].get("MaxStaticBitrate").is_none());
     }
 }

@@ -16,6 +16,8 @@ pub(crate) mod metadata_editor;
 pub mod music;
 pub(crate) mod open_url;
 mod people;
+#[cfg(all(feature = "perf-bench", test))]
+mod perf_bench;
 pub mod photos;
 pub mod playlists;
 // Not drawn on any screen yet: the Settings "Switch profile" entry and the launch-time picker
@@ -2119,6 +2121,10 @@ fn downloads_page(ui: &mut egui::Ui, app: &mut KattriApp, colors: Palette) {
                 job: &row.job,
                 running: row.running,
                 notice: row.notice,
+                failure: row
+                    .failure
+                    .as_ref()
+                    .map(crate::worker::downloads::failure_text),
             })
             .collect::<Vec<_>>();
         downloads::show(ui, &rows, colors)
@@ -2206,6 +2212,10 @@ fn home_view(
         .as_ref()
         .filter(|(id, _)| Some(id) == hero_id.as_ref())
         .map(|(_, texture)| egui::load::SizedTexture::new(texture.id(), texture.size_vec2()));
+    let reduce_motion = app.reduce_motion;
+    let auto_rotate = app.settings.settings().general.home_hero_auto_rotate;
+    let interval_seconds = app.settings.settings().general.home_hero_rotation_seconds as f64;
+    let now_seconds = ui.input(|i| i.time);
     if let Some(action) = home::show(
         ui,
         &mut app.home,
@@ -2213,6 +2223,12 @@ fn home_view(
         entries,
         visible_artwork,
         hero_backdrop,
+        home::HeroRotation {
+            now_seconds,
+            auto_rotate,
+            interval_seconds,
+            reduce_motion,
+        },
     ) {
         app.apply_home_action(action);
     }
@@ -2801,14 +2817,18 @@ fn render_connected(
     // reloaded list drops ids that are no longer loaded.
     app.catalog_selection
         .bind_scope(&catalog_selection_scope(app));
-    let filtered_ids: Vec<String> = app
-        .items
-        .iter()
-        .filter(|item| matches_item(item.kind) && app.catalog_item_matches_local_filters(item))
-        .map(|item| item.id.clone())
-        .collect();
-    app.catalog_selection
-        .retain_loaded(filtered_ids.iter().map(String::as_str));
+    // No ids to prune while selection is empty. Building the filtered id list costs a clone
+    // per loaded card on every frame, which dominates a 1,000-item grid.
+    if app.catalog_selection.is_active() {
+        let filtered_ids: Vec<String> = app
+            .items
+            .iter()
+            .filter(|item| matches_item(item.kind) && app.catalog_item_matches_local_filters(item))
+            .map(|item| item.id.clone())
+            .collect();
+        app.catalog_selection
+            .retain_loaded(filtered_ids.iter().map(String::as_str));
+    }
     catalog_selection_toolbar(ui, app, colors);
     let mut items = app
         .items
@@ -3814,8 +3834,16 @@ fn details_panel(
                         *state = Some((detail_panel_id, detail::DetailPanel::default()));
                     }
                     if let Some((_, panel)) = state.as_mut() {
-                        let header =
-                            panel.show(ui, item, app.selected_artwork_texture.as_ref(), |ui| {
+                        let header = panel.show(
+                            ui,
+                            item,
+                            app.selected_artwork_texture.as_ref(),
+                            |index| {
+                                app.episode_thumbnails
+                                    .get(&format!("{}:chapter:{index}", item.id))
+                                    .map(egui::TextureHandle::id)
+                            },
+                            |ui| {
                                 detail_play_buttons(
                                     ui,
                                     app,
@@ -3825,7 +3853,8 @@ fn details_panel(
                                     &mut download_target,
                                     &mut save_subtitle_style_target,
                                 );
-                            });
+                            },
+                        );
                         detail_back |= header.back;
                         requested_chapter_ticks = panel.take_requested_chapter_ticks();
                     }
@@ -4026,13 +4055,21 @@ fn details_panel(
                         .show(ui, |ui| {
                             ui.horizontal(|ui| {
                                 for sibling in &app.season_siblings {
-                                    if ui
-                                        .add(
-                                            egui::Button::new(episode_display_label(sibling))
-                                                .min_size(egui::vec2(0.0, 36.0)),
-                                        )
-                                        .clicked()
+                                    let label = episode_display_label(sibling);
+                                    let button = if let Some(texture) =
+                                        app.episode_thumbnails.get(&sibling.id)
                                     {
+                                        egui::Button::image_and_text(
+                                            egui::Image::new((
+                                                texture.id(),
+                                                egui::vec2(96.0, 54.0),
+                                            )),
+                                            label,
+                                        )
+                                    } else {
+                                        egui::Button::new(label)
+                                    };
+                                    if ui.add(button.min_size(egui::vec2(0.0, 54.0))).clicked() {
                                         sibling_to_open = Some(sibling.id.clone());
                                     }
                                 }

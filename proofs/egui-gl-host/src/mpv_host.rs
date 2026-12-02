@@ -617,6 +617,20 @@ fn resume_position_seconds(ticks: Option<i64>) -> Option<f64> {
         .map(|ticks| ticks as f64 / 10_000_000.0)
 }
 
+fn take_track_reply(
+    pending: &mut Vec<(u64, TrackMenuKind)>,
+    memory: &mut Vec<(u64, TrackMemoryEvent)>,
+    request_id: u64,
+) -> Option<(TrackMenuKind, Option<TrackMemoryEvent>)> {
+    let index = pending.iter().position(|(id, _)| *id == request_id)?;
+    let (_, kind) = pending.remove(index);
+    let event = memory
+        .iter()
+        .position(|(id, _)| *id == request_id)
+        .map(|index| memory.remove(index).1);
+    Some((kind, event))
+}
+
 fn playback_end_status(error: i32) -> String {
     if error < 0 {
         format!("Playback ended with libmpv error {error}")
@@ -791,13 +805,14 @@ struct ItemPlaybackState {
     /// The remembered tracks are applied once per item, after the first inventory.
     remembered_tracks_applied: bool,
     /// The user's track choice waiting for its libmpv reply: (command id, event).
-    pending_track_memory: Option<(u64, TrackMemoryEvent)>,
+    pending_track_memory: Vec<(u64, TrackMemoryEvent)>,
 }
 
 struct PendingMediaLoad<T> {
     command_id: u64,
     generation: Option<u64>,
     relay: Option<T>,
+    url: String,
     resume_seconds: Option<f64>,
     resume_start_queued: bool,
     item: ItemPlaybackState,
@@ -808,6 +823,7 @@ struct PendingMediaLoad<T> {
 
 struct MediaLoadState<T> {
     active: Option<T>,
+    active_url: Option<String>,
     pending: Option<PendingMediaLoad<T>>,
     active_entry_id: Option<i64>,
 }
@@ -854,6 +870,11 @@ pub(crate) struct RelayLoadOptions {
     pub(crate) preserve_paused: Option<bool>,
 }
 
+pub(crate) enum PlaybackLifecycle {
+    Loaded(u64),
+    End(PlaybackEnd),
+}
+
 pub(crate) struct PlaybackEnd {
     pub(crate) reason: EndFileReason,
     pub(crate) item_id: Option<String>,
@@ -869,6 +890,7 @@ impl<T> Default for MediaLoadState<T> {
     fn default() -> Self {
         Self {
             active: None,
+            active_url: None,
             pending: None,
             active_entry_id: None,
         }
@@ -879,7 +901,10 @@ impl<T> MediaLoadState<T> {
     fn started(&mut self, entry_id: Option<i64>) -> Option<PendingMediaLoad<T>> {
         let mut load = self.pending.take();
         if let Some(load) = load.as_mut() {
-            self.active = load.relay.take();
+            self.active_url = Some(load.url.clone());
+            if let Some(relay) = load.relay.take() {
+                self.active = Some(relay);
+            }
         }
         self.active_entry_id = entry_id;
         load
@@ -893,7 +918,16 @@ impl<T> MediaLoadState<T> {
         }
         self.active_entry_id = None;
         self.active = None;
+        self.active_url = None;
         true
+    }
+
+    fn active_url(&self) -> Option<&str> {
+        self.active_url.as_deref()
+    }
+
+    fn has_active(&self) -> bool {
+        self.active.is_some()
     }
 
     fn reject_command(&mut self, command_id: u64) -> Option<PendingMediaLoad<T>> {
@@ -931,16 +965,9 @@ pub(crate) struct MpvHost<'session> {
     file_loaded: bool,
     file_loading: bool,
     first_frame_rendered: bool,
-    playback_end_reason: Option<EndFileReason>,
-    playback_end_item_id: Option<String>,
-    playback_end_was_live: bool,
-    playback_end_generation: Option<u64>,
-    playback_end_was_loaded: bool,
-    playback_end_command_submission_failed: bool,
-    playback_end_position_ticks: Option<i64>,
+    playback_events: std::collections::VecDeque<PlaybackLifecycle>,
     active_generation: Option<u64>,
     stream_opening: StreamOpening,
-    playback_loaded_generation: Option<u64>,
     playback_restart_seen: bool,
     subtitle_track_observation: Option<ObservationId>,
     subtitle_delay_observation: Option<ObservationId>,
@@ -965,7 +992,7 @@ pub(crate) struct MpvHost<'session> {
     track_inventory_request: Option<u64>,
     track_inventory_attempts: u8,
     track_feedback: Option<String>,
-    pending_track_selection: Option<(u64, TrackMenuKind)>,
+    pending_track_selection: Vec<(u64, TrackMenuKind)>,
     /// A `sub-add` of a downloaded subtitle; its reply refreshes the track list.
     pending_subtitle_add: Option<u64>,
     /// Set only at launch by the debug QA host; normal product sessions report as usual.
@@ -1029,17 +1056,50 @@ struct PlaybackPolicyState {
     subtitle_user_choice: bool,
     /// The secondary subtitle track, when one is set.
     secondary_subtitle: Option<SubtitleTrackId>,
+    secondary_known: bool,
+    pending_secondary: Option<(u64, Option<u64>, Option<SubtitleTrackId>)>,
+    secondary_read: Option<(u64, Option<u64>)>,
     /// `sid` = the track, queued again after a refused M2-21 write. Retried each frame until the
     /// queue admits it. Cleared when the viewer picks a subtitle or the item changes.
     pending_sid_restore: Option<ValidatedOption>,
 }
 
 impl PlaybackPolicyState {
+    fn finish_secondary_read(
+        &mut self,
+        request_id: u64,
+        generation: Option<u64>,
+        value: Result<Option<i64>, ()>,
+    ) -> Option<bool> {
+        if self.secondary_read.is_none_or(|(id, _)| id != request_id) {
+            return None;
+        }
+        let (_, read_generation) = self.secondary_read.take()?;
+        if read_generation != generation {
+            return None;
+        }
+        match value {
+            Ok(id) => {
+                self.secondary_subtitle = id.map(SubtitleTrackId::new);
+                self.secondary_known = true;
+                Some(true)
+            }
+            Err(()) => {
+                self.secondary_subtitle = None;
+                self.secondary_known = false;
+                Some(false)
+            }
+        }
+    }
+
     fn reset_item(&mut self) {
         self.pending_subtitle_offset = None;
         self.reselect_gate = SubtitleReselectGate::new();
         self.subtitle_user_choice = false;
         self.secondary_subtitle = None;
+        self.secondary_known = false;
+        self.pending_secondary = None;
+        self.secondary_read = None;
         self.pending_sid_restore = None;
     }
 }
@@ -1073,16 +1133,9 @@ impl<'session> MpvHost<'session> {
                 file_loaded: false,
                 file_loading: false,
                 first_frame_rendered: false,
-                playback_end_reason: None,
-                playback_end_item_id: None,
-                playback_end_was_live: false,
-                playback_end_generation: None,
-                playback_end_was_loaded: false,
-                playback_end_command_submission_failed: false,
-                playback_end_position_ticks: None,
+                playback_events: std::collections::VecDeque::new(),
                 active_generation: None,
                 stream_opening: StreamOpening::Idle,
-                playback_loaded_generation: None,
                 playback_restart_seen: false,
                 subtitle_track_observation: None,
                 subtitle_delay_observation: None,
@@ -1105,7 +1158,7 @@ impl<'session> MpvHost<'session> {
                 track_inventory_request: None,
                 track_inventory_attempts: 0,
                 track_feedback: None,
-                pending_track_selection: None,
+                pending_track_selection: Vec::new(),
                 pending_subtitle_add: None,
                 reporting_enabled: true,
                 report_metadata: None,
@@ -1187,16 +1240,9 @@ impl<'session> MpvHost<'session> {
                     file_loaded: false,
                     file_loading: false,
                     first_frame_rendered: false,
-                    playback_end_reason: None,
-                    playback_end_item_id: None,
-                    playback_end_was_live: false,
-                    playback_end_generation: None,
-                    playback_end_was_loaded: false,
-                    playback_end_command_submission_failed: false,
-                    playback_end_position_ticks: None,
+                    playback_events: std::collections::VecDeque::new(),
                     active_generation: None,
                     stream_opening: StreamOpening::Idle,
-                    playback_loaded_generation: None,
                     playback_restart_seen: false,
                     subtitle_track_observation,
                     subtitle_delay_observation,
@@ -1219,7 +1265,7 @@ impl<'session> MpvHost<'session> {
                     track_inventory_request: None,
                     track_inventory_attempts: 0,
                     track_feedback: None,
-                    pending_track_selection: None,
+                    pending_track_selection: Vec::new(),
                     pending_subtitle_add: None,
                     reporting_enabled: true,
                     report_metadata: None,
@@ -1269,16 +1315,9 @@ impl<'session> MpvHost<'session> {
             file_loaded: false,
             file_loading: false,
             first_frame_rendered: false,
-            playback_end_reason: None,
-            playback_end_item_id: None,
-            playback_end_was_live: false,
-            playback_end_generation: None,
-            playback_end_was_loaded: false,
-            playback_end_command_submission_failed: false,
-            playback_end_position_ticks: None,
+            playback_events: std::collections::VecDeque::new(),
             active_generation: None,
             stream_opening: StreamOpening::Idle,
-            playback_loaded_generation: None,
             playback_restart_seen: false,
             subtitle_track_observation,
             subtitle_delay_observation,
@@ -1301,7 +1340,7 @@ impl<'session> MpvHost<'session> {
             track_inventory_request: None,
             track_inventory_attempts: 0,
             track_feedback: None,
-            pending_track_selection: None,
+            pending_track_selection: Vec::new(),
             pending_subtitle_add: None,
             reporting_enabled: true,
             report_metadata: None,
@@ -1377,6 +1416,7 @@ impl<'session> MpvHost<'session> {
                             command_id: command.get(),
                             generation: None,
                             relay: None,
+                            url: path.clone(),
                             resume_seconds: None,
                             resume_start_queued: false,
                             item: ItemPlaybackState::default(),
@@ -1503,6 +1543,7 @@ impl<'session> MpvHost<'session> {
             command_id: command.get(),
             generation: None,
             relay: None,
+            url: url.as_str().to_owned(),
             resume_seconds: None,
             resume_start_queued: false,
             item: ItemPlaybackState::default(),
@@ -1511,6 +1552,100 @@ impl<'session> MpvHost<'session> {
         self.file_loading = true;
         self.first_frame_rendered = false;
         self.status = format!("Loading stream {}", url.redacted());
+        self.sync_controller.reset();
+        self.policy.reset_item();
+        self.subtitle_track_id = None;
+        self.subtitle_delay_seconds = None;
+        Ok(())
+    }
+
+    pub(crate) fn can_reuse_active_relay(&self, url: &str) -> bool {
+        self.media_load.has_active()
+            && self.media_load.active_url() == Some(url)
+            && self.media_load.pending.is_none()
+    }
+
+    pub(crate) fn active_relay_url(&self) -> Option<&str> {
+        self.media_load.active_url()
+    }
+
+    pub(crate) fn reload_active_relay(
+        &mut self,
+        url: &str,
+        report_metadata: PlaybackReportMetadata,
+        resume_position_ticks: Option<i64>,
+        options: RelayLoadOptions,
+        load: ItemLoadSettings<'_>,
+    ) -> Result<(), RelayLoadError> {
+        if self.renderer.is_none() {
+            return Err(RelayLoadError::Failed(
+                "The libmpv video renderer is unavailable.",
+            ));
+        }
+        if self.media_load.pending.is_some() {
+            return Err(RelayLoadError::Busy);
+        }
+        if !self.can_reuse_active_relay(url) {
+            return Err(RelayLoadError::Failed(
+                "The active relay cannot be reused for this quality change.",
+            ));
+        }
+        let Some(session) = self.session else {
+            return Err(RelayLoadError::Failed("libmpv is unavailable."));
+        };
+        let resume_seconds = if report_metadata.live_stream_id.is_none() {
+            resume_position_seconds(resume_position_ticks)
+        } else {
+            None
+        };
+        let resume_start_queued = self
+            .queue_load_settings(session, &load, resume_seconds)
+            .map_err(RelayLoadError::Failed)?;
+        let (pause_before_load, pause_after_load) = replacement_pause_plan(options.preserve_paused);
+        if pause_before_load.is_some() {
+            session.set_paused(true).map_err(|_| {
+                RelayLoadError::Failed("Could not preserve the playback pause state.")
+            })?;
+            if pause_after_load.is_some() {
+                self.controls_feedback = Some(ControlsFeedback::info(
+                    "Updating stream quality; resuming playback…",
+                ));
+            }
+        }
+        let command = match session.command(&["loadfile", url, "replace"]) {
+            Ok(command) => command,
+            Err(_) => {
+                if pause_after_load.is_some() {
+                    let _ = session.set_paused(false);
+                }
+                return Err(RelayLoadError::Failed(
+                    "Could not queue the server stream in libmpv.",
+                ));
+            }
+        };
+        self.media_load.pending = Some(PendingMediaLoad {
+            command_id: command.get(),
+            generation: Some(options.generation),
+            relay: None,
+            url: url.to_owned(),
+            resume_seconds,
+            resume_start_queued,
+            item: ItemPlaybackState {
+                segment_item_id: Some(report_metadata.item_id.clone()),
+                series_id: load.series_id,
+                language_memory: load.language_memory,
+                ..ItemPlaybackState::default()
+            },
+            report_metadata: Some(report_metadata),
+        });
+        self.file_loading = true;
+        self.first_frame_rendered = false;
+        self.status = "Loading the Jellyfin stream through the local relay".into();
+        if pause_after_load.is_some() && session.set_paused(false).is_err() {
+            self.controls_feedback = Some(ControlsFeedback::error(
+                "The updated stream loaded paused; press Play to continue.",
+            ));
+        }
         self.sync_controller.reset();
         self.policy.reset_item();
         self.subtitle_track_id = None;
@@ -1553,7 +1688,7 @@ impl<'session> MpvHost<'session> {
             })?;
             if pause_after_load.is_some() {
                 self.controls_feedback = Some(ControlsFeedback::info(
-                    "Updating the subtitle; resuming playback…",
+                    "Updating stream quality; resuming playback…",
                 ));
             }
         }
@@ -1572,6 +1707,7 @@ impl<'session> MpvHost<'session> {
             command_id: command.get(),
             generation: Some(options.generation),
             relay: Some(relay),
+            url: url.as_str().to_owned(),
             resume_seconds,
             resume_start_queued,
             item: ItemPlaybackState {
@@ -1655,7 +1791,10 @@ impl<'session> MpvHost<'session> {
                     self.stream_opening = StreamOpening::Idle;
                     self.file_loaded = true;
                     self.file_loading = false;
-                    self.playback_loaded_generation = self.active_generation;
+                    if let Some(generation) = self.active_generation {
+                        self.playback_events
+                            .push_back(PlaybackLifecycle::Loaded(generation));
+                    }
                     self.status = if self.report_metadata.is_some() {
                         "Jellyfin stream is loaded".into()
                     } else {
@@ -1741,7 +1880,8 @@ impl<'session> MpvHost<'session> {
                     self.track_inventory_request = None;
                     self.track_inventory_attempts = 0;
                     self.track_feedback = None;
-                    self.pending_track_selection = None;
+                    self.pending_track_selection.clear();
+                    self.item.pending_track_memory.clear();
                     self.reset_subtitle_state();
                 }
                 EventKind::EndFile {
@@ -1753,23 +1893,26 @@ impl<'session> MpvHost<'session> {
                     }
                     let open_timed_out = self.stream_opening == StreamOpening::TimedOut;
                     let reason = self.stream_opening.finish(reason);
-                    self.playback_end_reason = Some(reason);
-                    self.playback_end_generation = self.active_generation.take();
-                    self.playback_end_was_loaded = self.file_loaded;
-                    self.playback_end_command_submission_failed = false;
-                    self.playback_end_position_ticks = self
-                        .file_loaded
-                        .then(|| self.playback_position_ticks())
-                        .flatten()
-                        .map(JellyfinTicks::as_ticks);
-                    self.playback_end_item_id = self
-                        .report_metadata
-                        .as_ref()
-                        .map(|metadata| metadata.item_id.clone());
-                    self.playback_end_was_live = self
-                        .report_metadata
-                        .as_ref()
-                        .is_some_and(|metadata| metadata.live_stream_id.is_some());
+                    let end = PlaybackEnd {
+                        reason,
+                        generation: self.active_generation.take(),
+                        was_loaded: self.file_loaded,
+                        command_submission_failed: false,
+                        position_ticks: self
+                            .file_loaded
+                            .then(|| self.playback_position_ticks())
+                            .flatten()
+                            .map(JellyfinTicks::as_ticks),
+                        item_id: self
+                            .report_metadata
+                            .as_ref()
+                            .map(|metadata| metadata.item_id.clone()),
+                        was_live: self
+                            .report_metadata
+                            .as_ref()
+                            .is_some_and(|metadata| metadata.live_stream_id.is_some()),
+                    };
+                    self.playback_events.push_back(PlaybackLifecycle::End(end));
                     if !open_timed_out {
                         self.status = playback_end_status(event.error);
                     }
@@ -1793,7 +1936,8 @@ impl<'session> MpvHost<'session> {
                     self.track_inventory_request = None;
                     self.track_inventory_attempts = 0;
                     self.track_feedback = None;
-                    self.pending_track_selection = None;
+                    self.pending_track_selection.clear();
+                    self.item.pending_track_memory.clear();
                     self.reset_subtitle_state();
                 }
                 EventKind::CommandReply | EventKind::CommandSubmissionFailed
@@ -1820,15 +1964,18 @@ impl<'session> MpvHost<'session> {
                     let metadata = rejected
                         .as_ref()
                         .and_then(|load| load.report_metadata.clone());
-                    self.playback_end_reason = Some(EndFileReason::Error);
-                    self.playback_end_generation = generation;
-                    self.playback_end_was_loaded = self.file_loaded;
-                    self.playback_end_command_submission_failed = true;
-                    self.playback_end_position_ticks = None;
-                    self.playback_end_item_id = metadata.as_ref().map(|item| item.item_id.clone());
-                    self.playback_end_was_live = metadata
-                        .as_ref()
-                        .is_some_and(|item| item.live_stream_id.is_some());
+                    self.playback_events
+                        .push_back(PlaybackLifecycle::End(PlaybackEnd {
+                            reason: EndFileReason::Error,
+                            generation,
+                            was_loaded: self.file_loaded,
+                            command_submission_failed: true,
+                            position_ticks: None,
+                            item_id: metadata.as_ref().map(|item| item.item_id.clone()),
+                            was_live: metadata
+                                .as_ref()
+                                .is_some_and(|item| item.live_stream_id.is_some()),
+                        }));
                     self.file_loading = false;
                     self.status = format!("Could not start media (libmpv error {}).", event.error);
                 }
@@ -1854,17 +2001,73 @@ impl<'session> MpvHost<'session> {
                     self.pending_resume_seconds = None;
                     self.maybe_start_playback_report();
                 }
+                EventKind::CommandReply | EventKind::CommandSubmissionFailed
+                    if self
+                        .policy
+                        .pending_secondary
+                        .is_some_and(|(id, _, _)| id == event.request_id) =>
+                {
+                    if let Some((_, generation, _)) = self.policy.pending_secondary.take()
+                        && generation == self.active_generation
+                    {
+                        if matches!(event.kind, EventKind::CommandReply) && event.error >= 0 {
+                            match session
+                                .request_property(PlaybackProperty::SecondarySubtitleTrackId)
+                            {
+                                Ok(id) => self.policy.secondary_read = Some((id, generation)),
+                                Err(error) => {
+                                    self.policy.secondary_subtitle = None;
+                                    self.policy.secondary_known = false;
+                                    self.track_feedback =
+                                        Some(format!("Secondary subtitle unknown: {error}"));
+                                }
+                            }
+                        } else {
+                            self.track_feedback = Some(format!(
+                                "Could not select the secondary subtitle (libmpv error {}).",
+                                event.error
+                            ));
+                        }
+                    }
+                }
+                EventKind::PropertyReadReply {
+                    property: PlaybackProperty::SecondarySubtitleTrackId,
+                    value,
+                } if self
+                    .policy
+                    .secondary_read
+                    .is_some_and(|(id, _)| id == event.request_id) =>
+                {
+                    let result = match (event.error >= 0, value) {
+                        (true, PlaybackPropertyValue::SecondarySubtitleTrackId(id)) => Ok(id),
+                        _ => Err(()),
+                    };
+                    match self.policy.finish_secondary_read(
+                        event.request_id,
+                        self.active_generation,
+                        result,
+                    ) {
+                        Some(true) => self.reconcile_subtitle_selection(session),
+                        Some(false) => {
+                            self.track_feedback =
+                                Some("Secondary subtitle state is unknown.".into())
+                        }
+                        None => {}
+                    }
+                }
                 EventKind::CommandReply
                     if self
                         .pending_track_selection
-                        .is_some_and(|(request_id, _)| request_id == event.request_id) =>
+                        .iter()
+                        .any(|(request_id, _)| *request_id == event.request_id) =>
                 {
                     self.complete_track_selection(event.request_id, event.error, false);
                 }
                 EventKind::CommandSubmissionFailed
                     if self
                         .pending_track_selection
-                        .is_some_and(|(request_id, _)| request_id == event.request_id) =>
+                        .iter()
+                        .any(|(request_id, _)| *request_id == event.request_id) =>
                 {
                     self.complete_track_selection(event.request_id, event.error, true);
                 }
@@ -2434,21 +2637,16 @@ impl<'session> MpvHost<'session> {
                 return;
             }
         };
+        // The settings cap can change after load, and local files bypass stream setup.
+        let Ok(cap) = validate("volume-max", OptionValue::Int(i64::from(max_percent))) else {
+            self.controls_feedback = Some(ControlsFeedback::error("Invalid volume limit."));
+            return;
+        };
         let result = session
-            .command(&["set", write.name, &write.value])
+            .command(&["set", cap.name, &cap.value])
+            .and_then(|_| session.command(&["set", write.name, &write.value]))
             .map(|_| ());
         self.record_control_result(result, "volume");
-    }
-
-    /// Move one chapter forward or back. Shares the PageUp/PageDown path so the button and the
-    /// key cannot disagree.
-    pub(crate) fn step_chapter_control(&mut self, forward: bool) {
-        let step = if forward {
-            ChapterStep::Next
-        } else {
-            ChapterStep::Previous
-        };
-        self.dispatch_playback_key(PlaybackKeyAction::Chapter(step));
     }
 
     fn record_control_result(&mut self, result: Result<(), impl std::fmt::Display>, action: &str) {
@@ -2485,33 +2683,54 @@ impl<'session> MpvHost<'session> {
         if self.item.remembered_tracks_applied {
             return;
         }
-        let Some(series) = self.item.series_id.clone() else {
-            return;
-        };
         let Some(inventory) = self.track_inventory.as_ref() else {
             return;
         };
         self.item.remembered_tracks_applied = true;
         let audio = track_candidates(inventory, TrackKind::Audio);
         let subtitles = track_candidates(inventory, TrackKind::Subtitle);
-        let audio_languages: Vec<TrackLanguage> =
-            audio.iter().map(|(_, language)| language.clone()).collect();
+        let audio_languages: Vec<_> = audio.iter().map(|(_, language)| language.clone()).collect();
+        let remembered = self.item.series_id.as_deref().and_then(|series| {
+            match self
+                .item
+                .language_memory
+                .choose_audio(series, &audio_languages)
+            {
+                AudioChoice::Track(index) => audio.get(index),
+                AudioChoice::KeepDefault => None,
+            }
+        });
+        let audio_choice = remembered
+            .or_else(|| {
+                audio.iter().find(|(_, language)| {
+                    language
+                        .language()
+                        .is_some_and(|code| matches!(code.as_str(), "en" | "eng"))
+                })
+            })
+            .or_else(|| audio.first())
+            .map(|(choice, _)| *choice);
         let subtitle_languages: Vec<TrackLanguage> = subtitles
             .iter()
             .map(|(_, language)| language.clone())
             .collect();
-        let audio_choice = self
-            .item
-            .language_memory
-            .choose_audio(&series, &audio_languages);
-        let subtitle_choice = self
-            .item
-            .language_memory
-            .choose_subtitle(&series, &subtitle_languages);
-        if let AudioChoice::Track(index) = audio_choice
-            && let Some((selection, _)) = audio.get(index)
+        let subtitle_choice =
+            self.item
+                .series_id
+                .as_deref()
+                .map_or(SubtitleChoice::KeepDefault, |series| {
+                    self.item
+                        .language_memory
+                        .choose_subtitle(series, &subtitle_languages)
+                });
+        if let Some(TrackSelection::Track(id)) = audio_choice
+            && inventory.audio_selection() != TrackSelectionState::Track(id)
         {
-            self.apply_remembered_selection(session, TrackMenuKind::Audio, *selection);
+            self.apply_remembered_selection(
+                session,
+                TrackMenuKind::Audio,
+                TrackSelection::Track(id),
+            );
         }
         match subtitle_choice {
             SubtitleChoice::Track(index) => {
@@ -2546,7 +2765,7 @@ impl<'session> MpvHost<'session> {
         };
         match result {
             // The reply refreshes the inventory through complete_track_selection.
-            Ok(command_id) => self.pending_track_selection = Some((command_id.get(), kind)),
+            Ok(command_id) => self.pending_track_selection.push((command_id.get(), kind)),
             Err(error) => {
                 tracing::warn!(?error, "remembered track was not queued");
                 self.track_feedback = Some(format!(
@@ -2642,14 +2861,17 @@ impl<'session> MpvHost<'session> {
     }
 
     fn complete_track_selection(&mut self, request_id: u64, error: i32, submission_failed: bool) {
-        let Some((pending_id, kind)) = self.pending_track_selection else {
+        let Some((kind, memory)) = take_track_reply(
+            &mut self.pending_track_selection,
+            &mut self.item.pending_track_memory,
+            request_id,
+        ) else {
             return;
         };
-        if pending_id != request_id {
-            return;
-        }
-        self.pending_track_selection = None;
         if submission_failed || error < 0 {
+            if submission_failed {
+                self.request_track_inventory();
+            }
             self.track_feedback = Some(format!(
                 "Could not select the {} track (libmpv error {error}).",
                 kind.label()
@@ -2657,9 +2879,7 @@ impl<'session> MpvHost<'session> {
             return;
         }
         // Only a choice libmpv accepted is remembered.
-        if let Some((memory_request, event)) = self.item.pending_track_memory.take()
-            && memory_request == request_id
-        {
+        if let Some(event) = memory {
             self.track_memory_events
                 .push((self.item.series_id.clone(), event));
         }
@@ -2703,9 +2923,12 @@ impl<'session> MpvHost<'session> {
         };
         match result {
             Ok(command_id) => {
-                self.pending_track_selection = Some((command_id.get(), kind));
-                self.item.pending_track_memory =
-                    memory_event.map(|event| (command_id.get(), event));
+                self.pending_track_selection.push((command_id.get(), kind));
+                if let Some(event) = memory_event {
+                    self.item
+                        .pending_track_memory
+                        .push((command_id.get(), event));
+                }
                 self.track_feedback = Some(format!("Selecting {} track…", kind.label()));
                 if matches!(kind, TrackMenuKind::Subtitle) {
                     self.policy.subtitle_user_choice = true;
@@ -2968,6 +3191,14 @@ impl<'session> MpvHost<'session> {
 
     pub(crate) fn track_menu_options(&self, kind: TrackMenuKind) -> Option<Vec<TrackMenuOption>> {
         let inventory = self.track_inventory.as_ref()?;
+        if matches!(kind, TrackMenuKind::Audio)
+            && !inventory
+                .tracks()
+                .iter()
+                .any(|track| track.kind == TrackKind::Audio)
+        {
+            return Some(Vec::new());
+        }
         let selected = match kind {
             TrackMenuKind::Audio => inventory.audio_selection(),
             TrackMenuKind::Subtitle => inventory.subtitle_selection(),
@@ -2980,18 +3211,21 @@ impl<'session> MpvHost<'session> {
             }
             _ => false,
         };
-        let mut options = vec![
-            TrackMenuOption {
-                value: TrackSelection::Automatic,
-                label: "Automatic".into(),
-                selected: is_selected(TrackSelection::Automatic),
-            },
-            TrackMenuOption {
-                value: TrackSelection::Disabled,
-                label: "Off".into(),
-                selected: is_selected(TrackSelection::Disabled),
-            },
-        ];
+        let mut options = Vec::new();
+        if matches!(kind, TrackMenuKind::Subtitle) {
+            options.extend([
+                TrackMenuOption {
+                    value: TrackSelection::Automatic,
+                    label: "Automatic".into(),
+                    selected: is_selected(TrackSelection::Automatic),
+                },
+                TrackMenuOption {
+                    value: TrackSelection::Disabled,
+                    label: "Off".into(),
+                    selected: is_selected(TrackSelection::Disabled),
+                },
+            ]);
+        }
         for track in inventory
             .tracks()
             .iter()
@@ -3017,6 +3251,27 @@ impl<'session> MpvHost<'session> {
 
     pub(crate) fn track_feedback(&self) -> Option<&str> {
         self.track_feedback.as_deref()
+    }
+
+    /// Recover from a stale device, exclusive mode, or passthrough without changing preferences.
+    pub(crate) fn restore_default_audio(&mut self) {
+        let Some(session) = self.session else {
+            return;
+        };
+        let result = session
+            .command(&["set", "audio-spdif", ""])
+            .and_then(|_| session.command(&["set", "audio-exclusive", "no"]))
+            .and_then(|_| session.command(&["set", "audio-device", "auto"]))
+            .and_then(|_| session.command(&["set", "aid", "auto"]))
+            .and_then(|_| session.command(&["set", "mute", "no"]));
+        let queued = result.is_ok();
+        self.record_control_result(result.map(|_| ()), "default audio output");
+        if queued {
+            self.request_track_inventory();
+            self.controls_feedback = Some(ControlsFeedback::info(
+                "Requested default audio output. If silent, check Audio for a track and Windows Volume Mixer for the output device.",
+            ));
+        }
     }
 
     pub(crate) fn select_audio_track(&mut self, selection: TrackSelection) {
@@ -3165,6 +3420,8 @@ impl<'session> MpvHost<'session> {
         let primary = self.subtitle_track_id.map(SubtitleTrackId::new);
 
         if let Some(secondary) = self.policy.secondary_subtitle
+            && self.policy.pending_secondary.is_none()
+            && self.policy.secondary_read.is_none()
             && reconcile_secondary(primary, Some(secondary), &ids).is_none()
         {
             self.clear_secondary_subtitle(session);
@@ -3216,12 +3473,16 @@ impl<'session> MpvHost<'session> {
             }
         };
         match session.apply_secondary_subtitle(selection) {
-            Ok(_) => {
-                self.policy.secondary_subtitle = match selection {
+            Ok(Some(command)) => {
+                let target = match selection {
                     SecondarySelection::Track(id) => Some(id),
                     _ => None,
                 };
+                self.policy.secondary_read = None;
+                self.policy.pending_secondary =
+                    Some((command.get(), self.active_generation, target));
             }
+            Ok(None) => {}
             Err(error) => self.track_feedback = Some(secondary_error(error)),
         }
     }
@@ -3236,10 +3497,9 @@ impl<'session> MpvHost<'session> {
         secondary_candidates(primary, &self.subtitle_inventory_ids())
             .into_iter()
             .filter_map(|candidate| {
-                let track = inventory
-                    .tracks()
-                    .iter()
-                    .find(|track| track.id.get() == candidate.get())?;
+                let track = inventory.tracks().iter().find(|track| {
+                    secondary_track_matches(&track.kind, track.id.get(), candidate.get())
+                })?;
                 Some(SecondarySubtitleChoice {
                     track: candidate.get(),
                     title: track_menu_label(track),
@@ -3248,9 +3508,11 @@ impl<'session> MpvHost<'session> {
             .collect()
     }
 
-    /// The mpv track id now set as secondary, or `None` when it is off.
-    pub(crate) fn secondary_subtitle_selected(&self) -> Option<i64> {
-        self.policy.secondary_subtitle.map(SubtitleTrackId::get)
+    /// Unknown until a read succeeds; the inner None means confirmed off.
+    pub(crate) fn secondary_subtitle_selected(&self) -> Option<Option<i64>> {
+        self.policy
+            .secondary_known
+            .then(|| self.policy.secondary_subtitle.map(SubtitleTrackId::get))
     }
 
     fn subtitle_inventory_ids(&self) -> Vec<SubtitleTrackId> {
@@ -3286,7 +3548,11 @@ impl<'session> MpvHost<'session> {
 
     fn clear_secondary_subtitle(&mut self, session: &MpvSession) {
         match session.apply_secondary_subtitle(SecondarySelection::Off) {
-            Ok(_) => self.policy.secondary_subtitle = None,
+            Ok(Some(command)) => {
+                self.policy.secondary_read = None;
+                self.policy.pending_secondary = Some((command.get(), self.active_generation, None));
+            }
+            Ok(None) => {}
             Err(error) => self.track_feedback = Some(secondary_error(error)),
         }
     }
@@ -3327,10 +3593,25 @@ impl<'session> MpvHost<'session> {
                 self.record_control_result(session.step_frame(backward).map(|_| ()), "frame step");
             }
             PlaybackKeyAction::Chapter(step) => {
-                self.record_control_result(
-                    session.step_chapter(step).map(|_| ()),
-                    "chapter change",
-                );
+                let position = self
+                    .controls
+                    .position_seconds
+                    .and_then(duration_from_seconds)
+                    .unwrap_or_default();
+                let target = match step {
+                    ChapterStep::Next => self
+                        .controls
+                        .chapters
+                        .iter()
+                        .find(|chapter| chapter.time > position),
+                    ChapterStep::Previous => self.controls.chapters.iter().rev().find(|chapter| {
+                        chapter.time.saturating_add(Duration::from_millis(500)) < position
+                    }),
+                }
+                .map(|chapter| chapter.time);
+                if let Some(target) = target {
+                    self.seek_absolute(target);
+                }
             }
             PlaybackKeyAction::MediaInfo => self.media_info.toggle(),
             // The host intercepts this before dispatch so the settings store can persist the new
@@ -3356,6 +3637,22 @@ impl<'session> MpvHost<'session> {
 
     pub(crate) fn set_media_info_hover(&mut self, hovered: bool) {
         self.media_info.set_hover(hovered);
+    }
+
+    pub(crate) fn audio_output_warning(&self) -> Option<&'static str> {
+        let snapshot = self.media_info.snapshot()?;
+        let inventory = self.track_inventory.as_ref()?;
+        (matches!(inventory.audio_selection(), TrackSelectionState::Track(_))
+            && mpv_render_proof::available_text(&snapshot.audio_output).is_none())
+        .then_some("An audio track is selected, but libmpv reports no active audio output. Check your system output device.")
+    }
+
+    pub(crate) fn delivery_label(&self) -> Option<&'static str> {
+        Some(match self.report_metadata.as_ref()?.play_method {
+            jellyfin_api::PlayMethod::DirectPlay => "Direct Play",
+            jellyfin_api::PlayMethod::DirectStream => "Direct Stream",
+            jellyfin_api::PlayMethod::Transcode => "Transcoding",
+        })
     }
 
     /// The rows of the media info panel, or `None` while it is closed. Until the first read of
@@ -3481,8 +3778,8 @@ impl<'session> MpvHost<'session> {
         self.screenshot_result.take()
     }
 
-    pub(crate) fn take_playback_loaded(&mut self) -> Option<u64> {
-        self.playback_loaded_generation.take()
+    pub(crate) fn take_playback_event(&mut self) -> Option<PlaybackLifecycle> {
+        self.playback_events.pop_front()
     }
 
     pub(crate) fn sync_play_sample(&self) -> crate::syncplay_bridge::PlaybackSample {
@@ -3497,27 +3794,6 @@ impl<'session> MpvHost<'session> {
                 .playback_position_ticks()
                 .and_then(|ticks| u64::try_from(ticks.as_ticks()).ok()),
         }
-    }
-
-    pub(crate) fn take_playback_end(&mut self) -> Option<PlaybackEnd> {
-        self.playback_end_reason.take().map(|reason| {
-            let item_id = self.playback_end_item_id.take();
-            let was_live = std::mem::take(&mut self.playback_end_was_live);
-            let generation = self.playback_end_generation.take();
-            let was_loaded = std::mem::take(&mut self.playback_end_was_loaded);
-            let command_submission_failed =
-                std::mem::take(&mut self.playback_end_command_submission_failed);
-            let position_ticks = self.playback_end_position_ticks.take();
-            PlaybackEnd {
-                reason,
-                item_id,
-                was_live,
-                generation,
-                was_loaded,
-                command_submission_failed,
-                position_ticks,
-            }
-        })
     }
 
     /// Runtime identity libmpv reported, once the capability probe finished. Taken once, because
@@ -3749,7 +4025,8 @@ fn track_memory_event(
         (_, TrackSelection::Automatic) | (TrackMenuKind::Audio, TrackSelection::Disabled) => None,
         (TrackMenuKind::Subtitle, TrackSelection::Disabled) => Some(TrackMemoryEvent::SubtitlesOff),
         (kind, TrackSelection::Track(id)) => {
-            let track = inventory.tracks().iter().find(|track| track.id == id)?;
+            // mpv scopes track ids by kind; a bare id may name two different tracks.
+            let track = inventory.find_track(&kind.track_kind(), id)?;
             let language =
                 TrackLanguage::from_raw(track.language.as_deref(), track.title.as_deref());
             Some(match kind {
@@ -3758,6 +4035,10 @@ fn track_memory_event(
             })
         }
     }
+}
+
+fn secondary_track_matches(kind: &TrackKind, id: i64, candidate: i64) -> bool {
+    *kind == TrackKind::Subtitle && id == candidate
 }
 
 fn secondary_error(error: SubtitleSelectionError) -> String {
@@ -4032,14 +4313,192 @@ mod tests {
     }
 
     #[test]
+    fn handoff_lifecycle_queue_preserves_end_before_loaded_across_frames() {
+        for batched in [false, true] {
+            let mut state = MediaLoadState {
+                active_url: None,
+                active: Some("old"),
+                active_entry_id: Some(11),
+                pending: Some(PendingMediaLoad {
+                    command_id: 42,
+                    generation: Some(10),
+                    relay: Some("new"),
+                    url: "http://127.0.0.1/new".into(),
+                    resume_seconds: None,
+                    resume_start_queued: false,
+                    item: ItemPlaybackState::default(),
+                    report_metadata: None,
+                }),
+            };
+            let mut events = std::collections::VecDeque::new();
+            assert!(state.ended(Some(11)));
+            events.push_back(PlaybackLifecycle::End(PlaybackEnd {
+                reason: EndFileReason::Eof,
+                item_id: Some("movie".into()),
+                was_live: false,
+                generation: Some(10),
+                was_loaded: true,
+                command_submission_failed: false,
+                position_ticks: None,
+            }));
+            let mut delivered = Vec::new();
+            if !batched {
+                assert!(matches!(
+                    events.pop_front(),
+                    Some(PlaybackLifecycle::End(_))
+                ));
+                delivered.push("end");
+            }
+            state.started(Some(12)).unwrap();
+            events.push_back(PlaybackLifecycle::Loaded(10));
+            while let Some(event) = events.pop_front() {
+                delivered.push(match event {
+                    PlaybackLifecycle::End(_) => "end",
+                    PlaybackLifecycle::Loaded(_) => "loaded",
+                });
+            }
+            assert_eq!(delivered, ["end", "loaded"]);
+            assert_eq!(state.active, Some("new"));
+            assert!(!state.ended(Some(11)));
+            assert_eq!(state.active, Some("new"));
+        }
+    }
+
+    #[test]
+    fn secondary_read_correlation_rejects_stale_and_clears_failed_selection() {
+        let mut policy = PlaybackPolicyState {
+            secondary_subtitle: Some(SubtitleTrackId::new(1)),
+            secondary_read: Some((20, Some(7))),
+            ..Default::default()
+        };
+        assert_eq!(policy.finish_secondary_read(19, Some(7), Ok(Some(2))), None);
+        assert_eq!(policy.secondary_subtitle, Some(SubtitleTrackId::new(1)));
+        assert_eq!(policy.finish_secondary_read(20, Some(8), Ok(Some(2))), None);
+        assert_eq!(policy.secondary_subtitle, Some(SubtitleTrackId::new(1)));
+        policy.secondary_read = Some((21, Some(7)));
+        assert_eq!(
+            policy.finish_secondary_read(21, Some(7), Err(())),
+            Some(false)
+        );
+        assert_eq!(policy.secondary_subtitle, None);
+    }
+
+    #[test]
+    fn secondary_read_reconciles_primary_changed_during_pending_read() {
+        let mut policy = PlaybackPolicyState {
+            secondary_read: Some((20, Some(7))),
+            ..Default::default()
+        };
+        assert_eq!(
+            policy.finish_secondary_read(20, Some(7), Ok(Some(2))),
+            Some(true)
+        );
+        let primary = Some(SubtitleTrackId::new(2));
+        let inventory = [SubtitleTrackId::new(1), SubtitleTrackId::new(2)];
+        assert!(reconcile_secondary(primary, policy.secondary_subtitle, &inventory).is_none());
+    }
+
+    #[test]
+    fn secondary_label_uses_subtitle_when_track_ids_overlap() {
+        let tracks = [
+            (TrackKind::Audio, 2, "audio"),
+            (TrackKind::Subtitle, 2, "subtitle"),
+        ];
+        let label = tracks
+            .iter()
+            .find(|(kind, id, _)| secondary_track_matches(kind, *id, 2))
+            .map(|(_, _, label)| *label);
+        assert_eq!(label, Some("subtitle"));
+    }
+
+    #[test]
+    fn track_memory_event_uses_the_selected_kind_when_ids_overlap() {
+        use mpv_render_proof::{MpvTrack, MpvTrackId, TrackKind};
+
+        let shared_id = MpvTrackId::new(1);
+        let track = |kind: TrackKind, language: &str| MpvTrack {
+            id: shared_id,
+            kind,
+            title: None,
+            language: Some(language.to_owned()),
+            codec: None,
+            decoder: None,
+            selected: None,
+            external: None,
+            default: None,
+            forced: None,
+            visual_impaired: None,
+            hearing_impaired: None,
+            channels: None,
+            sample_rate_hz: None,
+        };
+        let inventory = TrackInventory::from_tracks(vec![
+            track(TrackKind::Audio, "de"),
+            track(TrackKind::Subtitle, "eng"),
+        ]);
+        let event = super::track_memory_event(
+            TrackMenuKind::Subtitle,
+            TrackSelection::Track(shared_id),
+            &inventory,
+        );
+        assert_eq!(
+            event,
+            Some(TrackMemoryEvent::Subtitle(TrackLanguage::from_raw(
+                Some("eng"),
+                None
+            )))
+        );
+    }
+
+    #[test]
+    fn concurrent_audio_and_subtitle_replies_keep_their_own_memory() {
+        for subtitle_first in [true, false] {
+            let mut pending = vec![(1, TrackMenuKind::Audio), (2, TrackMenuKind::Subtitle)];
+            let mut memory = vec![
+                (
+                    1,
+                    TrackMemoryEvent::Audio(TrackLanguage::from_raw(Some("en"), None)),
+                ),
+                (2, TrackMemoryEvent::SubtitlesOff),
+            ];
+            let first = if subtitle_first { 2 } else { 1 };
+            let second = 3 - first;
+            let (kind, event) = take_track_reply(&mut pending, &mut memory, first).unwrap();
+            assert!(matches!(
+                (kind, event),
+                (TrackMenuKind::Audio, Some(TrackMemoryEvent::Audio(_)))
+                    | (
+                        TrackMenuKind::Subtitle,
+                        Some(TrackMemoryEvent::SubtitlesOff)
+                    )
+            ));
+            assert_eq!(pending.len(), 1);
+            assert_eq!(memory.len(), 1);
+            let (kind, event) = take_track_reply(&mut pending, &mut memory, second).unwrap();
+            assert!(matches!(
+                (kind, event),
+                (TrackMenuKind::Audio, Some(TrackMemoryEvent::Audio(_)))
+                    | (
+                        TrackMenuKind::Subtitle,
+                        Some(TrackMemoryEvent::SubtitlesOff)
+                    )
+            ));
+            assert!(pending.is_empty());
+            assert!(memory.is_empty());
+        }
+    }
+
+    #[test]
     fn replacement_keeps_the_new_relay_until_its_matching_entry_ends() {
         let mut state = MediaLoadState {
+            active_url: None,
             active: Some("old relay"),
             active_entry_id: Some(11),
             pending: Some(PendingMediaLoad {
                 command_id: 42,
                 generation: Some(10),
                 relay: Some("new relay"),
+                url: "http://127.0.0.1/new".into(),
                 resume_seconds: Some(8.0),
                 resume_start_queued: false,
                 item: ItemPlaybackState::default(),
@@ -4067,12 +4526,14 @@ mod tests {
     #[test]
     fn failed_load_clears_only_its_pending_relay() {
         let mut state = MediaLoadState {
+            active_url: None,
             active: Some("currently playing"),
             active_entry_id: Some(11),
             pending: Some(PendingMediaLoad {
                 command_id: 42,
                 generation: Some(10),
                 relay: Some("queued relay"),
+                url: "http://127.0.0.1/queued".into(),
                 resume_seconds: None,
                 resume_start_queued: false,
                 item: ItemPlaybackState::default(),
@@ -4104,12 +4565,14 @@ mod tests {
             now_playing_queue: None,
         };
         let mut state = MediaLoadState::<()> {
+            active_url: None,
             active: None,
             active_entry_id: None,
             pending: Some(PendingMediaLoad {
                 command_id: 1,
                 generation: Some(7),
                 relay: None,
+                url: "http://127.0.0.1/new".into(),
                 resume_seconds: None,
                 resume_start_queued: false,
                 item: ItemPlaybackState::default(),
@@ -4133,12 +4596,14 @@ mod tests {
             ..Default::default()
         };
         let mut state = MediaLoadState::<()> {
+            active_url: None,
             active: None,
             active_entry_id: Some(11),
             pending: Some(PendingMediaLoad {
                 command_id: 42,
                 generation: Some(10),
                 relay: None,
+                url: "http://127.0.0.1/new".into(),
                 resume_seconds: None,
                 resume_start_queued: false,
                 item: ItemPlaybackState {

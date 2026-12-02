@@ -39,6 +39,7 @@ pub(crate) enum OsdIcon {
     ExitFullscreen,
     /// Leave the video: a chevron pointing left.
     Back,
+    ChapterForward,
     /// Player settings: a gear with eight teeth.
     Settings,
     /// The selected row in a menu: a check mark.
@@ -238,6 +239,7 @@ pub(crate) fn shapes(rect: Rect, icon: OsdIcon, color: Color32) -> Vec<Shape> {
             polyline(&[(9.5, 14.5), (4.0, 14.5), (9.5, 20.0)], stroke),
         ],
         OsdIcon::Back => vec![polyline(&[(14.5, 5.5), (8.0, 12.0), (14.5, 18.5)], stroke)],
+        OsdIcon::ChapterForward => vec![polyline(&[(9.5, 5.5), (16.0, 12.0), (9.5, 18.5)], stroke)],
         // A mixing-console settings mark: three rails with a knob on each.
         OsdIcon::Settings => vec![
             polyline(&[(4.0, 6.0), (20.0, 6.0)], thin),
@@ -268,7 +270,7 @@ mod tests {
     use super::{OsdIcon, shapes};
     use egui::Color32;
 
-    const ALL: [OsdIcon; 21] = [
+    const ALL: [OsdIcon; 22] = [
         OsdIcon::Play,
         OsdIcon::Pause,
         OsdIcon::Stop,
@@ -287,6 +289,7 @@ mod tests {
         OsdIcon::EnterFullscreen,
         OsdIcon::ExitFullscreen,
         OsdIcon::Back,
+        OsdIcon::ChapterForward,
         OsdIcon::Settings,
         OsdIcon::Check,
         OsdIcon::Info,

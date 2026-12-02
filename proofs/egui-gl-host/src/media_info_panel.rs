@@ -19,13 +19,20 @@ pub(crate) const REFRESH_INTERVAL: Duration = Duration::from_secs(1);
 
 const PANEL_WIDTH: f32 = 340.0;
 
-/// Host runtime state shown alongside the sanitized stream rows. These strings are display-only;
-/// clipboard output stays limited to [`MediaInfo::diagnostics_text`].
+/// Host runtime state shown alongside the sanitized stream rows. Delivery method and the physical
+/// video FBO size are host-side facts; they are included in the copied diagnostics so a copied
+/// report records how the stream was delivered and scaled. They carry no URL, token, or origin.
 #[derive(Clone, Copy, Default)]
 pub(crate) struct RuntimeDiagnostics<'a> {
     pub(crate) status: &'a str,
     pub(crate) capability_warning: Option<&'a str>,
     pub(crate) report_feedback: Option<&'a str>,
+    /// Current delivery method, for example `Direct Play`. Shown and copied verbatim.
+    pub(crate) delivery_method: Option<&'a str>,
+    /// Physical width of the video framebuffer object, if known.
+    pub(crate) fbo_width: Option<u32>,
+    /// Physical height of the video framebuffer object, if known.
+    pub(crate) fbo_height: Option<u32>,
 }
 
 /// Whether the panel is open and the latest properties the player returned.
@@ -215,11 +222,33 @@ pub(crate) fn show(
                 if let Some(feedback) = runtime.report_feedback {
                     ui.colored_label(egui::Color32::LIGHT_RED, feedback);
                 }
+                if let Some(method) = runtime.delivery_method {
+                    ui.label(
+                        egui::RichText::new(format!("Delivery method: {method}"))
+                            .color(egui::Color32::WHITE),
+                    );
+                }
+                if let (Some(width), Some(height)) = (runtime.fbo_width, runtime.fbo_height) {
+                    ui.label(
+                        egui::RichText::new(format!("Video FBO: {width} x {height}"))
+                            .color(egui::Color32::WHITE),
+                    );
+                }
                 ui.add_space(10.0);
                 ui.horizontal(|ui| {
                     let copy = ui.button("Copy diagnostics");
                     if copy.clicked() {
-                        ui.ctx().copy_text(info.diagnostics_text());
+                        let mut text = info.diagnostics_text();
+                        if let Some(method) = runtime.delivery_method {
+                            text.push_str("Delivery method: ");
+                            text.push_str(method);
+                            text.push('\n');
+                        }
+                        if let (Some(width), Some(height)) = (runtime.fbo_width, runtime.fbo_height)
+                        {
+                            text.push_str(&format!("Video FBO: {width} x {height}\n"));
+                        }
+                        ui.ctx().copy_text(text);
                     }
                     let close = ui.button("Close");
                     if close.clicked() {
@@ -338,6 +367,7 @@ mod tests {
             pixel_format: Some("yuv420p10".to_owned()),
             transfer: Some("pq".to_owned()),
             primaries: Some("bt.2020".to_owned()),
+            color_range: None,
             hardware_decoder: Some("no".to_owned()),
             audio_codec: Some("ac3".to_owned()),
             audio_channel_count: Some("6".to_owned()),
@@ -419,6 +449,9 @@ mod tests {
             status: "Synthetic runtime status",
             capability_warning: Some("Synthetic capability warning"),
             report_feedback: Some("Synthetic report feedback"),
+            delivery_method: None,
+            fbo_width: None,
+            fbo_height: None,
         };
         let mut warmup = context.run_ui(egui::RawInput::default(), |ui| {
             let _ = show(ui.ctx(), &info, runtime, None);

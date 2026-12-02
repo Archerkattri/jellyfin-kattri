@@ -338,8 +338,10 @@ impl EffectiveMpvProfile {
 
         DeviceProfile {
             name: Some("Jellyfin Kattri (libmpv)".into()),
-            max_streaming_bitrate: Some(120_000_000),
-            max_static_bitrate: Some(120_000_000),
+            // No default cap: the server decides the original quality unless the user
+            // explicitly requests a bitrate limit via `with_bitrate_cap`.
+            max_streaming_bitrate: None,
+            max_static_bitrate: None,
             direct_play_profiles: Some(direct_play_profiles),
             container_profiles: Some(
                 self.video_containers
@@ -1169,8 +1171,10 @@ mod tests {
         let profile = baseline_device_profile();
         let json = serde_json::to_value(&profile).expect("serialize device profile");
         assert!(json.get("Name").is_some());
-        assert_eq!(profile.max_streaming_bitrate, Some(120_000_000));
-        assert_eq!(profile.max_static_bitrate, Some(120_000_000));
+        // No hidden default cap: original quality is the default. An explicit
+        // cap is applied by `for_mpv_profile` through `with_bitrate_cap`.
+        assert_eq!(profile.max_streaming_bitrate, None);
+        assert_eq!(profile.max_static_bitrate, None);
         assert!(
             profile.subtitle_profiles.as_ref().is_some_and(|subs| {
                 subs.iter().any(|s| {

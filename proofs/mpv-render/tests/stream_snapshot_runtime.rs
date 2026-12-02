@@ -32,6 +32,64 @@ fn wait_for(session: &MpvSession, timeout: Duration, mut done: impl FnMut(EventK
     panic!("libmpv did not reach the expected state within {timeout:?}");
 }
 
+#[test]
+#[ignore = "requires checksum-verified libmpv and a default audio device"]
+fn default_audio_device_opens_and_allows_200_percent() {
+    let library =
+        MpvLibrary::load_from_path(env::var_os("KATTRI_TEST_LIBMPV").expect("libmpv path"))
+            .expect("load libmpv");
+    let session = MpvSession::new(&library).expect("initialize libmpv");
+    for arguments in [
+        ["set", "vo", "null"],
+        ["set", "audio-device", "auto"],
+        ["set", "audio-exclusive", "no"],
+        ["set", "audio-spdif", ""],
+        ["set", "volume-max", "200"],
+    ] {
+        session.command(&arguments).expect("queue option");
+    }
+    let observed = session
+        .observe_property(mpv_render_proof::PlaybackProperty::Volume)
+        .expect("observe volume");
+    session
+        .command(&["loadfile", &fixture_path(), "replace"])
+        .expect("load fixture");
+    wait_for(&session, Duration::from_secs(10), |kind, _| {
+        matches!(kind, EventKind::PlaybackRestart)
+    });
+    let deadline = Instant::now() + Duration::from_secs(5);
+    let playing = loop {
+        let playing = snapshot(&session);
+        if available_text(&playing.audio_channel_count).is_some() || Instant::now() >= deadline {
+            break playing;
+        }
+        thread::sleep(Duration::from_millis(100));
+    };
+    let expected_codec = if fixture_path().ends_with("control-24bit-pcm.mkv") {
+        "pcm_s24le"
+    } else {
+        "aac"
+    };
+    assert_eq!(
+        available_text(&playing.audio_codec),
+        Some(expected_codec),
+        "{playing:?}"
+    );
+    let driver = available_text(&playing.audio_output).expect("audio driver");
+    println!("default audio driver: {driver}");
+    assert_ne!(driver, "null");
+    session.set_paused(true).expect("queue pause");
+    session
+        .command(&["set", "volume", "200"])
+        .expect("queue volume");
+    wait_for(&session, Duration::from_secs(5), |kind, _| {
+        matches!(kind,
+            EventKind::PropertyChange(change) if change.observation_id == observed
+            && matches!(change.value, mpv_render_proof::PlaybackPropertyValue::Volume(Some(value)) if (value - 200.0).abs() < 0.01)
+        )
+    });
+}
+
 fn snapshot(session: &MpvSession) -> StreamSnapshot {
     let request = session
         .request_stream_snapshot()
@@ -113,4 +171,53 @@ fn the_stream_snapshot_reads_the_playing_clip() {
     println!("{text}");
     assert!(text.contains("Hardware decode: Software"));
     assert!(!text.contains(&fixture_path()));
+}
+
+#[test]
+#[ignore = "requires checksum-verified libmpv and a default audio device"]
+fn exclusive_wasapi_opens_and_allows_200_percent() {
+    let library =
+        MpvLibrary::load_from_path(env::var_os("KATTRI_TEST_LIBMPV").expect("libmpv path"))
+            .expect("load libmpv");
+    let session = MpvSession::new(&library).expect("initialize libmpv");
+    for arguments in [
+        ["set", "vo", "null"],
+        ["set", "audio-device", "auto"],
+        ["set", "audio-exclusive", "yes"],
+        ["set", "audio-spdif", ""],
+        ["set", "volume-max", "200"],
+    ] {
+        session.command(&arguments).expect("queue option");
+    }
+    let observed = session
+        .observe_property(mpv_render_proof::PlaybackProperty::Volume)
+        .expect("observe volume");
+    session
+        .command(&["loadfile", &fixture_path(), "replace"])
+        .expect("load fixture");
+    wait_for(&session, Duration::from_secs(10), |kind, _| {
+        matches!(kind, EventKind::PlaybackRestart)
+    });
+    let deadline = Instant::now() + Duration::from_secs(5);
+    let playing = loop {
+        let playing = snapshot(&session);
+        if available_text(&playing.audio_channel_count).is_some() || Instant::now() >= deadline {
+            break playing;
+        }
+        thread::sleep(Duration::from_millis(100));
+    };
+    let driver = available_text(&playing.audio_output).expect("audio driver");
+    println!("exclusive audio driver: {driver}");
+    assert_ne!(driver, "null");
+    // Exclusive mode may fall back to shared; record observed driver only, no audible claim.
+    session.set_paused(true).expect("queue pause");
+    session
+        .command(&["set", "volume", "200"])
+        .expect("queue volume");
+    wait_for(&session, Duration::from_secs(5), |kind, _| {
+        matches!(kind,
+            EventKind::PropertyChange(change) if change.observation_id == observed
+            && matches!(change.value, mpv_render_proof::PlaybackPropertyValue::Volume(Some(value)) if (value - 200.0).abs() < 0.01)
+        )
+    });
 }

@@ -711,11 +711,14 @@ async fn mismatching_server_checksum_fails_and_removes_temp_file_and_records() {
     assert_eq!(transfer.job().snapshot().state, DownloadState::Failed);
     assert_eq!(transfer.verification(), None);
     assert!(
-        transfer.temp_name().is_none(),
-        "failed record forgets its temp file"
+        transfer.temp_name().is_some(),
+        "failed record retains its temp name"
     );
     assert!(tmp_files(&h).is_empty(), "failed temp file is removed");
-    assert!(!snapshot.exists(), "failed snapshot record is removed");
+    assert_eq!(
+        persist::load(&snapshot).expect("failed snapshot").state,
+        PersistedState::Failed
+    );
     assert!(!manifest.exists(), "failed manifest file is removed");
 }
 
@@ -880,7 +883,9 @@ async fn dropped_transfer_resumes_from_persisted_offset_at_half() {
     assert_eq!(range_start(&requests[1]), HALF);
     assert_eq!(final_bytes(&h, &resumed), body);
     assert_eq!(resumed.notice(), None, "no notice on a clean resume");
-    assert!(!record_path.exists(), "the record is removed on commit");
+    let record = persist::load(&record_path).expect("terminal record");
+    assert_eq!(record.state, PersistedState::Committed);
+    assert_eq!(record.verification, resumed.verification());
 }
 
 #[tokio::test]
@@ -1081,7 +1086,125 @@ async fn run_subprocess_resume_case(ignore_range_after_restart: bool) {
     } else {
         assert_eq!(resumed.notice(), None);
     }
-    assert!(!snapshot_path.exists(), "successful commit clears snapshot");
+    let record = persist::load(&snapshot_path).expect("committed snapshot");
+    assert_eq!(record.state, persist::PersistedState::Committed);
+    assert_eq!(record.verification, resumed.verification());
+}
+
+/// Fault injection at the terminal commit checkpoint: a refused snapshot write must keep
+/// the prior record and the temp bytes, and the driver must not report a committed result.
+#[tokio::test]
+async fn failed_commit_checkpoint_keeps_recovery_and_never_reports_commit() {
+    let body = content(TOTAL);
+    let scripted = body.clone();
+    let server = start(Arc::new(move |index, recorded: &Recorded| {
+        if index == 0 {
+            stalled(&scripted, "\"v1\"", CUT_AFTER)
+        } else {
+            partial(&scripted, range_start(recorded), TOTAL, "\"v1\"")
+        }
+    }))
+    .await;
+    let h = harness(Duration::from_millis(5));
+    let snapshot_path = h._dir.path().join("snapshot.json");
+    let mut cfg = h.cfg.clone();
+    cfg.snapshot_path = Some(snapshot_path.clone());
+
+    // First transfer, killed mid-body, leaves a durable recovery record.
+    let url = format!("{}/Items/abc/Download", server.base);
+    let mut first = Transfer::new(url.clone());
+    let killed = tokio::time::timeout(Duration::from_secs(5), first.run(&cfg, None)).await;
+    assert!(killed.is_err(), "first attempt must still be streaming");
+    drop(first);
+    let before = persist::load(&snapshot_path).expect("recovery record");
+    assert_eq!(before.state, PersistedState::Queued);
+    assert!(before.temp_name.is_some());
+
+    // Fault every terminal write. The failure snapshot that follows the refused commit
+    // must also be refused, so the only recovery record on disk stays the earlier one.
+    cfg.terminal_checkpoint_fault = Some(Arc::new(|| true));
+
+    let (job, temp_name) = before.clone().into_job().expect("restore");
+    let mut resumed = Transfer::restored(url, job, temp_name);
+    let outcome = resumed.run(&cfg, None).await;
+    assert_eq!(outcome, Outcome::Failed(FailureReason::Storage));
+    assert_ne!(resumed.job().snapshot().state, DownloadState::Committed);
+    let after = persist::load(&snapshot_path).expect("recovery survives");
+    assert_eq!(
+        after.state,
+        PersistedState::Queued,
+        "no terminal state persisted"
+    );
+    assert!(
+        after.durable_offset >= before.durable_offset,
+        "recovery never moved backwards"
+    );
+    assert_eq!(
+        final_bytes(&h, &resumed),
+        body,
+        "committed bytes still present"
+    );
+}
+
+/// Fault injection at the failure checkpoint: a refused failure record must not clear the
+/// prior recovery snapshot, the temp bytes or the manifest.
+#[tokio::test]
+async fn failed_failure_checkpoint_keeps_recovery_and_manifest() {
+    let body = content(TOTAL);
+    let scripted = body.clone();
+    let server = start(Arc::new(move |index, _recorded: &Recorded| {
+        if index == 0 {
+            stalled(&scripted, "\"v1\"", CUT_AFTER)
+        } else {
+            Reply {
+                status: 500,
+                headers: Vec::new(),
+                body: Vec::new(),
+                cut_after: None,
+                stall: false,
+            }
+        }
+    }))
+    .await;
+
+    let h = harness(Duration::from_millis(1));
+    let root = h
+        .store
+        .dir()
+        .parent()
+        .expect("temp folder has a parent")
+        .to_path_buf();
+    let snapshot_path = root.join("snapshot.json");
+    let manifest_path = root.join("manifest.json");
+    fs::write(&manifest_path, b"{\"schemaVersion\":1}").expect("seed manifest");
+    let mut cfg = h.cfg.clone();
+    cfg.snapshot_path = Some(snapshot_path.clone());
+    cfg.manifest_path = Some(manifest_path.clone());
+    cfg.max_network_attempts = 2;
+
+    let url = format!("{}/x", server.base);
+    let mut first = Transfer::new(url.clone());
+    let killed = tokio::time::timeout(Duration::from_secs(5), first.run(&cfg, None)).await;
+    assert!(killed.is_err(), "first attempt must still be streaming");
+    drop(first);
+    let before = persist::load(&snapshot_path).expect("recovery record");
+    assert_eq!(before.state, PersistedState::Queued);
+
+    let (job, temp_name) = before.clone().into_job().expect("restore");
+    let mut resumed = Transfer::restored(url, job, temp_name);
+    cfg.terminal_checkpoint_fault = Some(Arc::new(|| true));
+
+    let outcome = resumed.run(&cfg, None).await;
+    assert_eq!(outcome, Outcome::Failed(FailureReason::NetworkExhausted));
+    assert_eq!(
+        persist::load(&snapshot_path).expect("recovery survives"),
+        before
+    );
+    assert!(
+        manifest_path.exists(),
+        "manifest stays while the failure record is not durable"
+    );
+    assert!(!tmp_files(&h).is_empty(), "temp bytes stay for recovery");
 }
 
 fn sha256_hex(bytes: &[u8]) -> String {
@@ -1327,9 +1450,12 @@ async fn network_exhausted_after_partial_bytes_removes_temp_file_and_records() {
     // The cut response is the first network attempt; the rest are 500s.
     assert_eq!(server.requests().len(), cfg.max_network_attempts as usize);
     assert!(tmp_files(&h).is_empty(), "partial temp file is removed");
-    assert!(!snapshot.exists(), "snapshot record is removed");
+    assert_eq!(
+        persist::load(&snapshot).expect("failed snapshot").state,
+        PersistedState::Failed
+    );
     assert!(!manifest.exists(), "manifest file is removed");
-    assert!(transfer.temp_name().is_none());
+    assert!(transfer.temp_name().is_some());
 }
 
 /// M3-10: a subtitle child job never removes the video's records, on success or failure.

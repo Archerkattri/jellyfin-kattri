@@ -283,6 +283,7 @@ impl WorkerCommand {
     fn lane(&self) -> Lane {
         match self {
             Self::GetPersonArtwork { .. }
+            | Self::GetChapterArtwork { .. }
             | Self::GetPrimaryArtwork { .. }
             | Self::LoadPhotoThumbnail { .. }
             | Self::LoadPhotoFullSize { .. }

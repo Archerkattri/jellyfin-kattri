@@ -43,6 +43,8 @@ pub(crate) struct DownloadRow<'a> {
     /// True while a transfer thread owns the job.
     pub running: bool,
     pub notice: Option<Notice>,
+    /// Exact failure text, shown when a job is in `Failed`.
+    pub failure: Option<&'static str>,
 }
 
 /// The text shown for one job, computed without any UI state.
@@ -181,6 +183,9 @@ pub(crate) fn show(ui: &mut Ui, rows: &[DownloadRow<'_>], colors: Palette) -> Ve
             });
             if let Some(notice) = status.notice {
                 ui.label(RichText::new(notice).color(colors.muted));
+            }
+            if let Some(failure) = row.failure {
+                ui.label(RichText::new(failure).color(colors.danger));
             }
         });
     }

@@ -102,13 +102,88 @@ pub struct HeroResponse {
 }
 
 /// Persistent banner state: which item is showing and when it started showing.
-#[derive(Debug, Default)]
+#[derive(Default)]
 pub struct HeroBanner {
     shown_id: Option<String>,
     changed_at: f64,
+    /// Index into the caller-supplied candidate list. `None` means "use the first
+    /// candidate"; the banner never advances on its own.
+    rotation_index: Option<usize>,
+    /// Synthetic clock value (seconds) of the last rotation, used to test timing
+    /// without reading egui's input clock.
+    last_advanced_at: Option<f64>,
+}
+
+#[cfg(test)]
+#[test]
+fn hero_rotation_waits_wraps_and_respects_pause() {
+    let mut hero = HeroBanner::default();
+    assert!(!hero.advance_if_due(0.0, 2, 5.0, false, false));
+    assert_eq!(hero.rotation_delay(1.0, 5.0), Some(4.0));
+    assert!(!hero.advance_if_due(4.0, 2, 5.0, false, false));
+    assert!(hero.advance_if_due(5.0, 2, 5.0, false, false));
+    assert_eq!(hero.rotation_index(), Some(1));
+    assert!(!hero.advance_if_due(10.0, 2, 5.0, false, true));
+    assert_eq!(hero.rotation_delay(10.0, 5.0), None);
+    assert!(!hero.advance_if_due(11.0, 2, 5.0, false, false));
+    assert!(hero.advance_if_due(16.0, 2, 5.0, false, false));
+    assert_eq!(hero.rotation_index(), Some(0));
+    assert!(!hero.advance_if_due(21.0, 2, 5.0, true, false));
+    assert_eq!(hero.rotation_delay(21.0, 5.0), None);
 }
 
 impl HeroBanner {
+    /// Advance to the next candidate when the rotation interval has elapsed.
+    ///
+    /// Returns the new candidate index. The caller is responsible for supplying
+    /// the matching `HeroItem` on the next frame; this only updates internal state.
+    /// Reduced motion, zero candidates, or a paused clock never advance.
+    pub fn advance_if_due(
+        &mut self,
+        now: f64,
+        candidate_count: usize,
+        interval_seconds: f64,
+        reduce_motion: bool,
+        paused: bool,
+    ) -> bool {
+        if paused || reduce_motion || candidate_count < 2 || !interval_seconds.is_finite() {
+            self.last_advanced_at = None;
+            if reduce_motion || candidate_count < 2 {
+                self.rotation_index = None;
+            }
+            return false;
+        }
+        let Some(baseline) = self.last_advanced_at else {
+            self.last_advanced_at = Some(now);
+            return false;
+        };
+        if now - baseline < interval_seconds {
+            return false;
+        }
+        let current = self.rotation_index.unwrap_or(0);
+        let next = (current + 1) % candidate_count.max(1);
+        self.rotation_index = Some(next);
+        self.last_advanced_at = Some(now);
+        true
+    }
+
+    /// Reset the rotation to the first candidate (used when the candidate list
+    /// changes or the viewer interacts). Kept for tests and callers.
+    #[allow(dead_code)]
+    pub fn reset_rotation(&mut self) {
+        self.rotation_index = None;
+        self.last_advanced_at = None;
+    }
+
+    pub fn rotation_delay(&self, now: f64, interval: f64) -> Option<f64> {
+        self.last_advanced_at
+            .map(|start| (interval - (now - start)).max(0.001))
+    }
+
+    pub fn rotation_index(&self) -> Option<usize> {
+        self.rotation_index
+    }
+
     pub fn show(
         &mut self,
         ui: &mut egui::Ui,

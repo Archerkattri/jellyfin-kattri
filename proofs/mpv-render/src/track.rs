@@ -8,6 +8,11 @@ pub(crate) const MAX_TRACK_COUNT: usize = 128;
 pub struct MpvTrackId(i64);
 
 impl MpvTrackId {
+    /// Wrap a track id libmpv reported. Validation against an inventory still happens at selection.
+    pub const fn new(value: i64) -> Self {
+        Self(value)
+    }
+
     pub const fn get(self) -> i64 {
         self.0
     }
@@ -133,6 +138,26 @@ impl TrackInventory {
         self.tracks
             .iter()
             .filter(|track| track.kind == TrackKind::Subtitle)
+    }
+
+    /// Resolve a selection to its track. mpv scopes ids by kind, so the kind is required; an id
+    /// shared by two kinds must not resolve to the wrong one.
+    pub fn find_track(&self, kind: &TrackKind, id: MpvTrackId) -> Option<&MpvTrack> {
+        self.tracks
+            .iter()
+            .find(|track| track.kind == *kind && track.id == id)
+    }
+
+    /// Build an inventory from already-parsed tracks. Lets hosts exercise selection and memory
+    /// boundaries without an mpv session; callers supply tracks that mpv has already reported.
+    pub fn from_tracks(tracks: Vec<MpvTrack>) -> Self {
+        Self {
+            tracks,
+            audio_selection: TrackSelectionState::Unknown,
+            subtitle_selection: TrackSelectionState::Unknown,
+            session_id: 1,
+            generation: 1,
+        }
     }
 }
 
@@ -262,11 +287,17 @@ pub(crate) fn validate_selection(
     selection: TrackSelection,
 ) -> Result<String, TrackSelectionError> {
     if let TrackSelection::Track(id) = selection {
-        let Some(track) = inventory.tracks.iter().find(|track| track.id == id) else {
-            return Err(TrackSelectionError::TrackNotInInventory);
-        };
-        if track.kind != kind {
-            return Err(TrackSelectionError::WrongTrackKind);
+        // mpv assigns IDs independently for video, audio, and subtitles.
+        if !inventory
+            .tracks
+            .iter()
+            .any(|track| track.id == id && track.kind == kind)
+        {
+            return Err(if inventory.tracks.iter().any(|track| track.id == id) {
+                TrackSelectionError::WrongTrackKind
+            } else {
+                TrackSelectionError::TrackNotInInventory
+            });
         }
     }
     Ok(selection.command_value())
@@ -379,9 +410,20 @@ mod tests {
 
     #[test]
     fn accepts_same_id_for_different_track_types_but_rejects_same_type_duplicates() {
-        assert!(
-            parse_track_inventory(vec![raw(1, "audio"), raw(1, "sub")], None, None, 1, 1,).is_ok()
-        );
+        let inventory = parse_track_inventory(
+            vec![raw(1, "video"), raw(1, "audio"), raw(1, "sub")],
+            None,
+            None,
+            1,
+            1,
+        )
+        .expect("IDs are scoped to track kind");
+        for kind in [TrackKind::Audio, TrackKind::Subtitle] {
+            assert_eq!(
+                validate_selection(&inventory, kind, TrackSelection::Track(MpvTrackId(1))),
+                Ok("1".to_owned())
+            );
+        }
         assert_eq!(
             parse_track_inventory(vec![raw(1, "audio"), raw(1, "audio")], None, None, 1, 1,),
             Err(TrackInventoryError::DuplicateTrackId {
@@ -389,6 +431,31 @@ mod tests {
                 id: MpvTrackId(1),
             })
         );
+    }
+
+    #[test]
+    fn find_track_scopes_a_shared_id_by_kind() {
+        let mut subtitle = raw(1, "sub");
+        subtitle.language = Some("eng".to_owned());
+        let inventory = parse_track_inventory(
+            vec![raw(1, "audio"), subtitle, raw(2, "sub")],
+            None,
+            None,
+            1,
+            1,
+        )
+        .expect("mpv ids are scoped to track kind");
+        let audio = inventory
+            .find_track(&TrackKind::Audio, MpvTrackId(1))
+            .expect("audio track");
+        assert_eq!(audio.kind, TrackKind::Audio);
+        assert_eq!(audio.language, None);
+        let subtitle = inventory
+            .find_track(&TrackKind::Subtitle, MpvTrackId(1))
+            .expect("subtitle track");
+        assert_eq!(subtitle.kind, TrackKind::Subtitle);
+        assert_eq!(subtitle.language.as_deref(), Some("eng"));
+        assert_eq!(inventory.find_track(&TrackKind::Video, MpvTrackId(1)), None);
     }
 
     #[test]

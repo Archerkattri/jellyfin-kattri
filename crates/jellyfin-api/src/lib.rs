@@ -748,6 +748,25 @@ impl JellyfinClient {
         .await
     }
 
+    /// Fetch the server-generated still for a chapter, with the standard image limits.
+    pub async fn get_chapter_image(
+        &self,
+        session: &Session,
+        item_id: &str,
+        index: usize,
+        tag: &str,
+    ) -> Result<Vec<u8>, ApiError> {
+        home::validate_id(item_id)?;
+        self.get_primary_image_at(
+            session,
+            &["Items", item_id, "Images", "Chapter", &index.to_string()],
+            Some(tag),
+            320,
+            180,
+        )
+        .await
+    }
+
     /// Fetch a bounded JPEG thumbnail for the native photo grid.
     pub async fn get_photo_thumbnail(
         &self,

@@ -43,6 +43,20 @@ pub struct DeviceProfile {
     pub extensions: BTreeMap<String, serde_json::Value>,
 }
 
+impl DeviceProfile {
+    /// Bind an explicit bitrate cap to both the streaming and static limits Jellyfin
+    /// consults during negotiation. `None` removes any cap so the server offers original
+    /// quality. A `None` input clears the field rather than leaving a stale cap behind.
+    pub fn with_bitrate_cap(mut self, bits_per_second: Option<u64>) -> Self {
+        let cap = bits_per_second
+            .filter(|value| *value > 0)
+            .map(|value| i32::try_from(value).unwrap_or(i32::MAX));
+        self.max_streaming_bitrate = cap;
+        self.max_static_bitrate = cap;
+        self
+    }
+}
+
 /// Container-level constraints evaluated by Jellyfin's DLNA profile matcher.
 #[derive(Clone, Default, Deserialize, PartialEq, Serialize)]
 #[serde(rename_all = "PascalCase")]

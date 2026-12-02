@@ -265,6 +265,27 @@ fn pick_config(display: &Display, template: ConfigTemplate) -> Result<Config, Bo
     Ok(config)
 }
 
+fn dispatch_playback_event(
+    app: &mut KattriApp,
+    event: mpv_host::PlaybackLifecycle,
+) -> Option<(mpv_host::PlaybackEnd, BurnInReplacementEnd)> {
+    match event {
+        mpv_host::PlaybackLifecycle::Loaded(generation) => {
+            app.playback_loaded(generation);
+            None
+        }
+        mpv_host::PlaybackLifecycle::End(end) => {
+            let result = app.on_playback_end(
+                end.generation,
+                end.was_loaded,
+                end.reason == mpv_render_proof::EndFileReason::Error,
+                end.command_submission_failed,
+            );
+            Some((end, result))
+        }
+    }
+}
+
 impl<'session> GlHost<'session> {
     fn new(
         event_loop: &ActiveEventLoop,
@@ -618,105 +639,101 @@ impl<'session> GlHost<'session> {
                 }
             }
         }
-        if let Some(generation) = self.mpv.take_playback_loaded() {
-            self.kattri_app.playback_loaded(generation);
-        }
-        let playback_end = self.mpv.take_playback_end();
-        #[cfg(debug_assertions)]
-        if playback_end
-            .as_ref()
-            .is_some_and(|end| end.reason == mpv_render_proof::EndFileReason::Error)
-        {
-            position_trace::note_player_error();
-        }
-        let replacement_end = playback_end
-            .as_ref()
-            .map(|end| {
-                self.kattri_app.on_playback_end(
-                    end.generation,
-                    end.was_loaded,
-                    end.reason == mpv_render_proof::EndFileReason::Error,
-                    end.command_submission_failed,
-                )
-            })
-            .unwrap_or(BurnInReplacementEnd::None);
-        if let Some(mpv_host::PlaybackEnd {
-            reason,
-            item_id: Some(item_id),
-            was_live,
-            generation,
-            was_loaded,
-            command_submission_failed: _,
-            position_ticks,
-        }) = playback_end
-        {
-            if !matches!(
-                replacement_end,
-                BurnInReplacementEnd::Suppress | BurnInReplacementEnd::Recovering
-            ) {
-                self.sync_play_bridge.end(generation);
-            }
+        while let Some(event) = self.mpv.take_playback_event() {
+            let Some((end, replacement_end)) = dispatch_playback_event(&mut self.kattri_app, event)
+            else {
+                continue;
+            };
+            let playback_end = Some(end);
             #[cfg(debug_assertions)]
-            debug_harness::log_if_changed(
-                "mpv end",
-                &format!("{reason:?} item={item_id} live={was_live}"),
-            );
-            if matches!(
-                replacement_end,
-                BurnInReplacementEnd::Suppress
-                    | BurnInReplacementEnd::Recovering
-                    | BurnInReplacementEnd::Failed
-            ) {
-                // The subtitle replacement owns this end event and its recovery.
-            } else if was_live {
-                match reason {
-                    mpv_render_proof::EndFileReason::Eof
-                    | mpv_render_proof::EndFileReason::Error => {
-                        self.kattri_app.on_live_tv_stream_ended(&item_id);
-                    }
-                    mpv_render_proof::EndFileReason::Stop
-                    | mpv_render_proof::EndFileReason::Quit
-                    | mpv_render_proof::EndFileReason::Redirect
-                    | mpv_render_proof::EndFileReason::Unknown(_) => {}
+            if playback_end
+                .as_ref()
+                .is_some_and(|end| end.reason == mpv_render_proof::EndFileReason::Error)
+            {
+                position_trace::note_player_error();
+            }
+            if let Some(mpv_host::PlaybackEnd {
+                reason,
+                item_id: Some(item_id),
+                was_live,
+                generation,
+                was_loaded,
+                command_submission_failed: _,
+                position_ticks,
+            }) = playback_end
+            {
+                if !matches!(
+                    replacement_end,
+                    BurnInReplacementEnd::Suppress | BurnInReplacementEnd::Recovering
+                ) {
+                    self.sync_play_bridge.end(generation);
                 }
-            } else {
-                match reason {
-                    mpv_render_proof::EndFileReason::Eof => {
-                        if self.kattri_app.music_queue_current_item_id() == Some(item_id.as_str()) {
-                            self.kattri_app.on_music_track_ended(&item_id, false);
-                        } else {
-                            self.kattri_app.on_episode_ended(&item_id);
+                #[cfg(debug_assertions)]
+                debug_harness::log_if_changed(
+                    "mpv end",
+                    &format!("{reason:?} item={item_id} live={was_live}"),
+                );
+                if matches!(
+                    replacement_end,
+                    BurnInReplacementEnd::Suppress
+                        | BurnInReplacementEnd::Recovering
+                        | BurnInReplacementEnd::Failed
+                ) {
+                    // The subtitle replacement owns this end event and its recovery.
+                } else if was_live {
+                    match reason {
+                        mpv_render_proof::EndFileReason::Eof
+                        | mpv_render_proof::EndFileReason::Error => {
+                            self.kattri_app.on_live_tv_stream_ended(&item_id);
                         }
+                        mpv_render_proof::EndFileReason::Stop
+                        | mpv_render_proof::EndFileReason::Quit
+                        | mpv_render_proof::EndFileReason::Redirect
+                        | mpv_render_proof::EndFileReason::Unknown(_) => {}
                     }
-                    mpv_render_proof::EndFileReason::Error => {
-                        if self.kattri_app.music_queue_current_item_id() == Some(item_id.as_str()) {
-                            self.kattri_app.playback_failed(&item_id);
-                        } else {
-                            match (was_loaded, generation) {
-                                (false, Some(generation)) => {
-                                    self.kattri_app.playback_open_failed(&item_id, generation)
-                                }
-                                (true, Some(generation)) => {
-                                    self.kattri_app.playback_failed_mid_stream(
-                                        &item_id,
-                                        generation,
-                                        position_ticks,
-                                    )
-                                }
-                                _ if generation.is_none_or(|id| {
-                                    id == self.kattri_app.playback_start_generation()
-                                }) =>
-                                {
-                                    self.kattri_app.playback_failed(&item_id)
-                                }
-                                _ => {}
+                } else {
+                    match reason {
+                        mpv_render_proof::EndFileReason::Eof => {
+                            if self.kattri_app.music_queue_current_item_id()
+                                == Some(item_id.as_str())
+                            {
+                                self.kattri_app.on_music_track_ended(&item_id, false);
+                            } else {
+                                self.kattri_app.on_episode_ended(&item_id);
                             }
                         }
+                        mpv_render_proof::EndFileReason::Error => {
+                            if self.kattri_app.music_queue_current_item_id()
+                                == Some(item_id.as_str())
+                            {
+                                self.kattri_app.playback_failed(&item_id);
+                            } else {
+                                match (was_loaded, generation) {
+                                    (false, Some(generation)) => {
+                                        self.kattri_app.playback_open_failed(&item_id, generation)
+                                    }
+                                    (true, Some(generation)) => {
+                                        self.kattri_app.playback_failed_mid_stream(
+                                            &item_id,
+                                            generation,
+                                            position_ticks,
+                                        )
+                                    }
+                                    _ if generation.is_none_or(|id| {
+                                        id == self.kattri_app.playback_start_generation()
+                                    }) =>
+                                    {
+                                        self.kattri_app.playback_failed(&item_id)
+                                    }
+                                    _ => {}
+                                }
+                            }
+                        }
+                        mpv_render_proof::EndFileReason::Stop
+                        | mpv_render_proof::EndFileReason::Quit
+                        | mpv_render_proof::EndFileReason::Redirect
+                        | mpv_render_proof::EndFileReason::Unknown(_) => {}
                     }
-                    mpv_render_proof::EndFileReason::Stop
-                    | mpv_render_proof::EndFileReason::Quit
-                    | mpv_render_proof::EndFileReason::Redirect
-                    | mpv_render_proof::EndFileReason::Unknown(_) => {}
                 }
             }
         }
@@ -779,12 +796,20 @@ impl<'session> GlHost<'session> {
         let media_active = self.mpv.has_media();
         let mpv_loading = self.mpv.is_loading();
         let playback_preparing = self.kattri_app.playback_preparing();
+        let quality_replacement_in_flight = self.kattri_app.quality_change_in_flight();
         if self.pip.is_pip() && !media_active && !playback_preparing && !mpv_loading {
             self.toggle_pip(event_loop);
         }
         let pip_active = self.pip.is_pip();
-        let player_surface_active =
-            player_surface_active(media_active, playback_preparing, mpv_loading, pip_active);
+        // A quality handoff keeps the outgoing media on screen; do not treat it as a fresh
+        // playback preparation for surface/skeleton purposes.
+        let player_surface_active = player_surface_active_with_quality(
+            media_active,
+            playback_preparing,
+            mpv_loading,
+            pip_active,
+            quality_replacement_in_flight,
+        );
         let theater = should_use_theater_view(renderer_available, player_surface_active);
         if player_surface_active && !self.player_input_active {
             self.focus_before_player = self.egui.memory(|memory| memory.focused());
@@ -871,7 +896,10 @@ impl<'session> GlHost<'session> {
         let mut video_size_points = egui::vec2(640.0, 360.0);
         let video_texture_id = self.video_texture_id;
         let blur_texture_id = self.blur_texture_id;
-        let playback_status = self.mpv.status().to_owned();
+        let playback_status = self.mpv.delivery_label().map_or_else(
+            || self.mpv.status().to_owned(),
+            |delivery| format!("{} · Jellyfin: {delivery}", self.mpv.status()),
+        );
         let capability_warning = self
             .mpv
             .capability_warning()
@@ -916,7 +944,11 @@ impl<'session> GlHost<'session> {
         self.osd_visibility
             .set_paused(controls_paused.unwrap_or(false));
         let osd_now = self.osd_clock.elapsed();
-        if theater_skeleton_visible(playback_preparing, mpv_loading) {
+        if theater_skeleton_visible_with_quality(
+            playback_preparing,
+            mpv_loading,
+            quality_replacement_in_flight,
+        ) {
             self.osd_visibility.on_input(osd_now);
         }
         let local_stream_only_media = self.local_stem.is_some() && !self.mpv.reporting_enabled();
@@ -948,7 +980,34 @@ impl<'session> GlHost<'session> {
         let subtitle_track_options = chrome_present
             .then(|| self.mpv.track_menu_options(TrackMenuKind::Subtitle))
             .flatten();
-        let controls_chapters = if chrome_present {
+        let controls_chapters = if chrome_present && controls_snapshot.chapters.is_empty() {
+            let mut chapters: Vec<_> = self
+                .mpv
+                .playing_item_id()
+                .into_iter()
+                .flat_map(|item_id| self.kattri_app.cached_playback_chapters(item_id))
+                .take(128)
+                .enumerate()
+                .filter_map(|(index, chapter)| {
+                    let ticks = chapter.start_position_ticks?;
+                    let time = Duration::from_nanos(ticks.checked_mul(100)?);
+                    if controls_duration.is_some_and(|duration| time >= duration) {
+                        return None;
+                    }
+                    let title = chapter
+                        .name
+                        .as_deref()
+                        .map(str::trim)
+                        .filter(|name| !name.is_empty())
+                        .map(str::to_owned)
+                        .unwrap_or_else(|| format!("Chapter {}", index + 1));
+                    Some(ChapterChoice { index, time, title })
+                })
+                .collect();
+            chapters.sort_by_key(|chapter| chapter.time);
+            chapters.dedup_by_key(|chapter| chapter.time);
+            chapters
+        } else if chrome_present {
             controls_snapshot
                 .chapters
                 .iter()
@@ -979,14 +1038,25 @@ impl<'session> GlHost<'session> {
             .kattri_app
             .burn_in_subtitle_feedback()
             .map(str::to_owned);
+        let quality_change_feedback = self.kattri_app.quality_change_feedback().map(str::to_owned);
+        let quality_cap_bps = self.kattri_app.quality_cap_bps();
+        let quality_enabled = media_active
+            && !self.kattri_app.quality_change_in_flight()
+            && !self.mpv.live_stream_active();
         let playback_report_feedback = self
             .kattri_app
             .playback_report_feedback()
             .map(str::to_owned);
         let runtime_diagnostics = media_info_panel::RuntimeDiagnostics {
             status: &playback_status,
-            capability_warning: capability_warning.as_deref(),
+            capability_warning: self
+                .mpv
+                .audio_output_warning()
+                .or(capability_warning.as_deref()),
             report_feedback: playback_report_feedback.as_deref(),
+            delivery_method: self.mpv.delivery_label(),
+            fbo_width: self.video_target.as_ref().map(|target| target.size()[0]),
+            fbo_height: self.video_target.as_ref().map(|target| target.size()[1]),
         };
         // Off when no skip switch is on or the outro delay is invalid (M2-08).
         let skip_settings =
@@ -1069,6 +1139,12 @@ impl<'session> GlHost<'session> {
             paused: controls_paused,
             speed_multiplier: controls_speed_multiplier,
             media_active,
+            seek_step_seconds: i64::from(
+                self.kattri_app
+                    .playback_settings()
+                    .seek_step_seconds
+                    .clamp(1, 120),
+            ),
             previous_track_enabled,
             next_track_enabled,
             chapters: &controls_chapters,
@@ -1089,6 +1165,9 @@ impl<'session> GlHost<'session> {
             subtitle_tracks: subtitle_track_options.as_deref(),
             burn_in_subtitle_tracks: burn_in_subtitle_tracks.as_deref(),
             burn_in_subtitle_feedback: burn_in_subtitle_feedback.as_deref(),
+            quality_cap_bps,
+            quality_enabled,
+            quality_feedback: quality_change_feedback.as_deref(),
             track_feedback: track_feedback.as_deref(),
         };
         // Active media uses the theater surface. A compact Media info action opens diagnostics
@@ -1169,7 +1248,11 @@ impl<'session> GlHost<'session> {
                     }
                     TheaterEscapeAction::None => {}
                 }
-                if theater_skeleton_visible(playback_preparing, mpv_loading) {
+                if theater_skeleton_visible_with_quality(
+                    playback_preparing,
+                    mpv_loading,
+                    quality_replacement_in_flight,
+                ) {
                     root.request_repaint();
                     let skeleton_title = kattri_app.preparing_item_title().map(str::to_owned);
                     egui::CentralPanel::default()
@@ -1337,16 +1420,26 @@ impl<'session> GlHost<'session> {
                                 .fixed_pos(stage.left_top())
                                 .show(ui.ctx(), |ui| {
                                     ui.set_width(stage.width());
-                                    let top_outcome = player_controls::draw_top_chrome_outcome(
-                                        ui,
-                                        player_controls::TopChromeView {
-                                            title: osd.title,
-                                            subtitle: osd.subtitle,
-                                            opacity: chrome_opacity,
-                                            media_info_open: mpv.media_info_open(),
-                                            show_media_info: true,
-                                        },
-                                    );
+                                    let top_outcome =
+                                        player_controls::draw_top_chrome_with_chapters(
+                                            ui,
+                                            player_controls::TopChromeView {
+                                                title: osd.title,
+                                                subtitle: osd.subtitle,
+                                                opacity: chrome_opacity,
+                                                media_info_open: mpv.media_info_open(),
+                                                show_media_info: true,
+                                            },
+                                            if osd
+                                                .duration
+                                                .is_some_and(|duration| !duration.is_zero())
+                                            {
+                                                osd.chapters
+                                            } else {
+                                                &[]
+                                            },
+                                            osd.position,
+                                        );
                                     top_media_info_hot = top_outcome.media_info_hot;
                                     match top_outcome.action {
                                         player_controls::TopChromeAction::Back => {
@@ -1360,6 +1453,7 @@ impl<'session> GlHost<'session> {
                                                 mpv_host::PlaybackKeyAction::MediaInfo,
                                             );
                                         }
+
                                         player_controls::TopChromeAction::None => {}
                                     }
                                 });
@@ -1532,6 +1626,8 @@ impl<'session> GlHost<'session> {
         if let Some(playback) = self.kattri_app.take_prepared_playback() {
             let playback_generation = self.kattri_app.playback_start_generation();
             let subtitle_replacement = playback.is_subtitle_replacement();
+            let quality_replacement = playback.is_quality_replacement();
+            let replacement_handoff = subtitle_replacement || quality_replacement;
             let preserve_paused = playback.preserve_paused();
             self.sync_play_bridge.capture(
                 playback_generation,
@@ -1544,31 +1640,71 @@ impl<'session> GlHost<'session> {
             let replacement_subtitle_stream_index = subtitle_replacement
                 .then(|| playback.subtitle_stream_index())
                 .flatten();
-            let (url, relay, report_metadata, resume_position_ticks) = playback.into_parts();
-            let live_stream_id = report_metadata.live_stream_id.clone();
-            let live_channel_id = live_stream_id
-                .as_ref()
-                .map(|_| report_metadata.item_id.clone());
-            let audio_settings = self.kattri_app.playback_audio_settings();
-            let load = ItemLoadSettings {
-                audio: &audio_settings,
-                playback: self.kattri_app.playback_settings(),
-                subtitles: self.kattri_app.subtitle_settings(),
-                video: self.kattri_app.video_settings(),
-                series_id,
-                language_memory: self.kattri_app.series_language_memory(),
+            let relay_url = playback.url().to_owned();
+            let load_result = if quality_replacement && playback.reuses_active_relay() {
+                let (report_metadata, resume_position_ticks) = playback.into_reuse_parts();
+                let live_stream_id = report_metadata.live_stream_id.clone();
+                let live_channel_id = live_stream_id
+                    .as_ref()
+                    .map(|_| report_metadata.item_id.clone());
+                let audio_settings = self.kattri_app.playback_audio_settings();
+                let load = ItemLoadSettings {
+                    audio: &audio_settings,
+                    playback: self.kattri_app.playback_settings(),
+                    subtitles: self.kattri_app.subtitle_settings(),
+                    video: self.kattri_app.video_settings(),
+                    series_id,
+                    language_memory: self.kattri_app.series_language_memory(),
+                };
+                (
+                    self.mpv.reload_active_relay(
+                        relay_url.as_str(),
+                        report_metadata,
+                        resume_position_ticks,
+                        RelayLoadOptions {
+                            generation: self.kattri_app.playback_start_generation(),
+                            preserve_paused,
+                        },
+                        load,
+                    ),
+                    live_stream_id,
+                    live_channel_id,
+                )
+            } else {
+                let (url, relay, report_metadata, resume_position_ticks) = playback.into_parts();
+                let live_stream_id = report_metadata.live_stream_id.clone();
+                let live_channel_id = live_stream_id
+                    .as_ref()
+                    .map(|_| report_metadata.item_id.clone());
+                let audio_settings = self.kattri_app.playback_audio_settings();
+                let load = ItemLoadSettings {
+                    audio: &audio_settings,
+                    playback: self.kattri_app.playback_settings(),
+                    subtitles: self.kattri_app.subtitle_settings(),
+                    video: self.kattri_app.video_settings(),
+                    series_id,
+                    language_memory: self.kattri_app.series_language_memory(),
+                };
+                let result = if let Some(relay) = relay {
+                    self.mpv.load_relay(
+                        url,
+                        relay,
+                        report_metadata,
+                        resume_position_ticks,
+                        RelayLoadOptions {
+                            generation: self.kattri_app.playback_start_generation(),
+                            preserve_paused,
+                        },
+                        load,
+                    )
+                } else {
+                    Err(crate::mpv_host::RelayLoadError::Failed(
+                        "Playback relay handle is unavailable.",
+                    ))
+                };
+                (result, live_stream_id, live_channel_id)
             };
-            match self.mpv.load_relay(
-                url,
-                relay,
-                report_metadata,
-                resume_position_ticks,
-                RelayLoadOptions {
-                    generation: self.kattri_app.playback_start_generation(),
-                    preserve_paused,
-                },
-                load,
-            ) {
+            match load_result.0 {
                 Ok(()) => {
                     if subtitle_replacement {
                         self.kattri_app.playback_subtitle_replacement_opening(
@@ -1576,17 +1712,26 @@ impl<'session> GlHost<'session> {
                             replacement_subtitle_stream_index,
                         );
                     }
+                    if quality_replacement {
+                        self.kattri_app
+                            .playback_quality_opening(playback_generation);
+                    }
                     // Catalog focus must not consume player shortcuts or keep its overlay open.
-                    self.egui.memory_mut(|memory| {
-                        if let Some(focus) = memory.focused() {
-                            memory.surrender_focus(focus);
-                        }
-                    });
-                    self.report_connection_notice = None;
-                    self.kattri_app.playback_start_opening();
+                    // A quality handoff keeps the viewer's focus and any status notice intact.
+                    if !quality_replacement {
+                        self.egui.memory_mut(|memory| {
+                            if let Some(focus) = memory.focused() {
+                                memory.surrender_focus(focus);
+                            }
+                        });
+                        self.report_connection_notice = None;
+                        self.kattri_app.playback_start_opening();
+                    }
                 }
                 Err(error) => {
-                    if !subtitle_replacement {
+                    let live_stream_id = load_result.1;
+                    let live_channel_id = load_result.2;
+                    if !replacement_handoff {
                         self.sync_play_bridge.end(Some(playback_generation));
                     }
                     if let Some(live_stream_id) = live_stream_id {
@@ -1602,6 +1747,9 @@ impl<'session> GlHost<'session> {
                         {
                             self.sync_play_bridge.end(Some(playback_generation));
                         }
+                    } else if quality_replacement {
+                        let _ = error;
+                        self.kattri_app.playback_quality_failed(playback_generation);
                     } else {
                         match error {
                             mpv_host::RelayLoadError::Busy => self.kattri_app.playback_start_busy(),
@@ -1690,7 +1838,11 @@ impl<'session> GlHost<'session> {
         };
         let blur_needed = theater
             && !pip_active
-            && !theater_skeleton_visible(playback_preparing, mpv_loading)
+            && !theater_skeleton_visible_with_quality(
+                playback_preparing,
+                mpv_loading,
+                quality_replacement_in_flight,
+            )
             && (media_info.is_some()
                 || up_next_visible
                 || (chrome_present && egui::Popup::is_any_open(&self.egui)));
@@ -2407,11 +2559,12 @@ struct OsdState<'a> {
     paused: Option<bool>,
     speed_multiplier: Option<f64>,
     media_active: bool,
+    seek_step_seconds: i64,
     previous_track_enabled: bool,
     next_track_enabled: bool,
     chapters: &'a [ChapterChoice],
     secondary_subtitles: &'a [SecondarySubtitleChoice],
-    secondary_selected: Option<i64>,
+    secondary_selected: Option<Option<i64>>,
     pip_active: bool,
     pip_available: bool,
     title: Option<&'a str>,
@@ -2427,6 +2580,9 @@ struct OsdState<'a> {
     subtitle_tracks: Option<&'a [mpv_host::TrackMenuOption]>,
     burn_in_subtitle_tracks: Option<&'a [player_controls::TrackChoice<Option<i32>>]>,
     burn_in_subtitle_feedback: Option<&'a str>,
+    quality_cap_bps: Option<u64>,
+    quality_enabled: bool,
+    quality_feedback: Option<&'a str>,
     track_feedback: Option<&'a str>,
 }
 
@@ -2535,6 +2691,7 @@ fn osd_controls(
             aspect_label: kattri_app.video_settings().aspect.label(),
             seek_enabled: true,
             stop_enabled: osd.media_active,
+            seek_step_seconds: osd.seek_step_seconds,
             previous_track_enabled: osd.previous_track_enabled,
             next_track_enabled: osd.next_track_enabled,
             chapters: osd.chapters,
@@ -2552,6 +2709,8 @@ fn osd_controls(
             audio_tracks: osd.audio_tracks,
             subtitle_tracks: osd.subtitle_tracks,
             burn_in_subtitle_tracks: osd.burn_in_subtitle_tracks,
+            quality_cap_bps: osd.quality_cap_bps,
+            quality_enabled: osd.quality_enabled,
             opacity: osd.opacity,
         },
         skip,
@@ -2691,12 +2850,25 @@ fn osd_controls(
             PlayerControlAction::SelectAudioTrack(selection) => {
                 mpv.select_audio_track(selection);
             }
+            PlayerControlAction::RestoreDefaultAudio => mpv.restore_default_audio(),
             PlayerControlAction::SelectSubtitleTrack(selection) => {
                 mpv.select_subtitle_track(selection);
             }
             PlayerControlAction::SelectBurnInSubtitle(stream_index) => {
                 if kattri_app
                     .select_burn_in_subtitle(stream_index)
+                    .is_some_and(|was_paused| !was_paused)
+                {
+                    mpv.set_paused(true);
+                }
+            }
+            PlayerControlAction::SelectQuality(cap) => {
+                // The app negotiates before the host stops the outgoing stream. A
+                // `Some(false)` result means the viewer was playing and the handoff
+                // must hold the frame until the new relay is prepared.
+                let active_relay_url = mpv.active_relay_url().map(str::to_owned);
+                if kattri_app
+                    .select_quality(cap, active_relay_url.as_deref())
                     .is_some_and(|was_paused| !was_paused)
                 {
                     mpv.set_paused(true);
@@ -2713,7 +2885,20 @@ fn osd_controls(
                 mpv.set_volume_percent(percent, osd.volume_max_percent);
             }
             PlayerControlAction::ToggleMute => mpv.toggle_mute(),
-            PlayerControlAction::StepChapter { forward } => mpv.step_chapter_control(forward),
+            PlayerControlAction::StepChapter { forward } => {
+                let chapter = if forward {
+                    osd.chapters
+                        .iter()
+                        .find(|chapter| chapter.time > osd.position)
+                } else {
+                    osd.chapters.iter().rev().find(|chapter| {
+                        chapter.time.saturating_add(Duration::from_millis(500)) < osd.position
+                    })
+                };
+                if let Some(chapter) = chapter {
+                    mpv.seek_absolute(chapter.time);
+                }
+            }
             PlayerControlAction::ToggleFullscreen => *fullscreen_toggle_requested = true,
             PlayerControlAction::CycleAspect => {
                 let mode = kattri_app.cycle_video_aspect();
@@ -2744,6 +2929,9 @@ fn osd_controls(
             player_controls::OSD_MUTED
         };
         ui.colored_label(color, &feedback.message);
+    }
+    if let Some(feedback) = osd.quality_feedback {
+        ui.colored_label(player_controls::OSD_MUTED, feedback);
     }
 }
 
@@ -3013,8 +3201,47 @@ fn player_surface_active(
     media_active || playback_preparing || mpv_loading
 }
 
+#[allow(dead_code)] // Non-quality-replacement predicate tested directly in unit tests.
 fn theater_skeleton_visible(playback_preparing: bool, mpv_loading: bool) -> bool {
+    // Quality handoffs keep the outgoing media visible; they must not flash the
+    // fresh-start skeleton. Callers pass playback_preparing already gated on
+    // !quality_replacement_in_flight, so mpv_loading alone still shows loading.
     playback_preparing || mpv_loading
+}
+
+/// Production visibility predicate: a quality replacement keeps the player surface
+/// active and suppresses the fresh-start skeleton even while mpv loads the new
+/// relay. This is the exact predicate exercised by the host render path.
+fn player_surface_active_with_quality(
+    media_active: bool,
+    playback_preparing: bool,
+    mpv_loading: bool,
+    pip_active: bool,
+    quality_replacement_in_flight: bool,
+) -> bool {
+    player_surface_active(
+        media_active || quality_replacement_in_flight,
+        playback_preparing && !quality_replacement_in_flight,
+        mpv_loading,
+        pip_active,
+    )
+}
+
+/// Production skeleton predicate for a quality handoff: suppresses the fresh-start
+/// skeleton while the outgoing media stays visible and mpv loads the new relay.
+fn theater_skeleton_visible_with_quality(
+    playback_preparing: bool,
+    mpv_loading: bool,
+    quality_replacement_in_flight: bool,
+) -> bool {
+    // A quality handoff keeps outgoing media visible and must not flash the
+    // fresh-start skeleton. While mpv loads the new relay, the outgoing media
+    // is still on screen, so suppress the skeleton for a quality replacement.
+    if quality_replacement_in_flight {
+        false
+    } else {
+        playback_preparing || mpv_loading
+    }
 }
 
 fn should_use_theater_view(renderer_available: bool, player_surface_active: bool) -> bool {
@@ -3198,6 +3425,15 @@ fn physical_video_size(
     let max_size = max_texture_size.max(1).min(i32::MAX as u32) as f32;
     [points.x, points.y]
         .map(|points| (points * pixels_per_point).round().clamp(1.0, max_size) as u32)
+}
+
+#[cfg(test)]
+#[test]
+fn video_target_preserves_native_pixel_density_at_fractional_dpi() {
+    assert_eq!(
+        physical_video_size(egui::vec2(1280.0, 720.0), 1.5, 4096),
+        [1920, 1080]
+    );
 }
 
 fn nonzero_size(size: PhysicalSize<u32>) -> (NonZeroU32, NonZeroU32) {
@@ -3789,11 +4025,99 @@ mod tests {
         CURSOR_HIDE_AFTER, HostShortcutAction, TheaterEscapeAction,
         append_gamepad_navigation_events, cursor_should_hide, duration_from_seconds,
         has_user_activity, host_shortcut_action, label_video_surface, playback_shortcuts_enabled,
-        player_surface_active, should_resume_saved_sign_in, should_use_theater_view,
-        theater_escape_action, theater_skeleton_visible, video_click_toggles,
+        player_surface_active, player_surface_active_with_quality, should_resume_saved_sign_in,
+        should_use_theater_view, theater_escape_action, theater_skeleton_visible,
+        theater_skeleton_visible_with_quality, video_click_toggles,
     };
     use egui::{Event, Key, Modifiers};
     use std::time::Duration;
+
+    #[test]
+    fn same_generation_handoff_dispatches_end_before_loaded_in_both_frame_shapes() {
+        use super::{
+            dispatch_playback_event,
+            mpv_host::{PlaybackEnd, PlaybackLifecycle},
+        };
+        use jellyfin_egui_client::{BurnInReplacementEnd, KattriApp};
+        use mpv_render_proof::EndFileReason;
+        for batched in [false, true] {
+            let mut app = KattriApp::new(egui::Context::default());
+            app.setup_subtitle_handoff_test();
+            let mut events = std::collections::VecDeque::new();
+            events.push_back(PlaybackLifecycle::End(PlaybackEnd {
+                reason: EndFileReason::Eof,
+                item_id: Some("movie".into()),
+                was_live: false,
+                generation: Some(52),
+                was_loaded: true,
+                command_submission_failed: false,
+                position_ticks: None,
+            }));
+            if batched {
+                events.push_back(PlaybackLifecycle::Loaded(52));
+            }
+            let mut advances = 0;
+            for frame in 0..2 {
+                if !batched && frame == 1 {
+                    events.push_back(PlaybackLifecycle::Loaded(52));
+                }
+                while let Some(event) = events.pop_front() {
+                    if let Some((_, result)) = dispatch_playback_event(&mut app, event) {
+                        assert_eq!(result, BurnInReplacementEnd::Suppress);
+                        if result == BurnInReplacementEnd::None {
+                            advances += 1;
+                        }
+                    }
+                }
+            }
+            assert_eq!(advances, 0);
+            assert_eq!(app.subtitle_handoff_test_selection(), Some(4));
+            assert_eq!(app.playback_start_generation(), 52);
+        }
+    }
+
+    #[test]
+    fn stale_end_dispatch_is_suppressed_in_batched_and_split_frames() {
+        use super::{
+            dispatch_playback_event,
+            mpv_host::{PlaybackEnd, PlaybackLifecycle},
+        };
+        use jellyfin_egui_client::{BurnInReplacementEnd, KattriApp};
+        use mpv_render_proof::EndFileReason;
+        for batched in [false, true] {
+            let mut app = KattriApp::new(egui::Context::default());
+            let current = app.playback_start_generation();
+            let old = current.wrapping_add(1);
+            let mut queue = std::collections::VecDeque::new();
+            queue.push_back(PlaybackLifecycle::End(PlaybackEnd {
+                reason: EndFileReason::Eof,
+                item_id: Some("movie".into()),
+                was_live: false,
+                generation: Some(old),
+                was_loaded: true,
+                command_submission_failed: false,
+                position_ticks: None,
+            }));
+            if batched {
+                queue.push_back(PlaybackLifecycle::Loaded(current));
+            }
+            let mut advances = 0;
+            for frame in 0..2 {
+                if !batched && frame == 1 {
+                    queue.push_back(PlaybackLifecycle::Loaded(current));
+                }
+                while let Some(event) = queue.pop_front() {
+                    if let Some((_, disposition)) = dispatch_playback_event(&mut app, event)
+                        && disposition == BurnInReplacementEnd::None
+                    {
+                        advances += 1;
+                    }
+                }
+            }
+            assert_eq!(advances, 0);
+            assert_eq!(app.playback_start_generation(), current);
+        }
+    }
 
     #[test]
     fn theater_escape_closes_dialog_popup_then_dialog_before_player_popup() {
@@ -4024,6 +4348,9 @@ mod tests {
             status: "Synthetic runtime status",
             capability_warning: Some("Synthetic capability warning"),
             report_feedback: None,
+            delivery_method: None,
+            fbo_width: None,
+            fbo_height: None,
         };
 
         // Hovering the Media info trigger opens the panel and stays open across multiple frames.
@@ -4434,6 +4761,20 @@ mod tests {
         assert!(should_use_theater_view(true, true));
         assert!(!should_use_theater_view(true, false));
         assert!(!should_use_theater_view(false, true));
+    }
+
+    #[test]
+    fn quality_replacement_keeps_surface_active_and_suppresses_fresh_start_skeleton() {
+        // Outgoing media stays visible even while mpv loads the new relay.
+        assert!(player_surface_active_with_quality(
+            false, false, true, false, true
+        ));
+        // Quality replacement does not flash the fresh-start skeleton while loading.
+        assert!(!theater_skeleton_visible_with_quality(false, true, true));
+        // Fresh-start skeleton still shows for a non-quality load.
+        assert!(theater_skeleton_visible_with_quality(true, false, false));
+        // mpv loading alone still indicates loading for a non-quality path.
+        assert!(theater_skeleton_visible_with_quality(false, true, false));
     }
 
     #[test]

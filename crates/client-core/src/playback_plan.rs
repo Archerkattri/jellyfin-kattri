@@ -144,6 +144,31 @@ pub fn select_playback_info_source_with_profile(
         })
 }
 
+/// A requested bitrate cap used to keep direct delivery honest.
+///
+/// This is a *requested* limit, not a measurement of delivered quality. It only
+/// gates direct methods when both the cap and a source bitrate are known, so an
+/// unknown source bitrate never silently claims the cap is being enforced.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct StreamBitrateCap {
+    /// Bits per second the viewer requested; `None` means original quality.
+    pub bits_per_second: Option<u64>,
+}
+
+impl StreamBitrateCap {
+    /// Whether direct delivery of `source` would exceed the requested cap.
+    /// Unknown cap or unknown/zero source bitrate does not claim enforcement.
+    pub fn blocks_direct(&self, source: &MediaSourceInfo) -> bool {
+        let Some(cap) = self.bits_per_second.filter(|value| *value > 0) else {
+            return false;
+        };
+        let Some(bitrate) = source.bitrate.filter(|value| *value > 0) else {
+            return false;
+        };
+        bitrate as u64 > cap
+    }
+}
+
 /// Select a negotiated source using exact per-source profile validation.
 /// Direct methods require a safe container; stream copy additionally requires
 /// supported codecs with a profile container mismatch. Transcoding requires a URL.
@@ -151,7 +176,20 @@ pub fn select_playback_info_source_for_profile<'a>(
     response: &'a PlaybackInfoResponse,
     profile: &DeviceProfile,
 ) -> Option<PlaybackInfoSelection<'a>> {
-    let selection = playback_info_candidates_for_profile(response, profile).next()?;
+    select_playback_info_source_for_profile_with_cap(response, profile, StreamBitrateCap::default())
+}
+
+/// Select a source under an explicit bitrate cap.
+///
+/// Direct play/stream are refused for a source whose known bitrate exceeds the
+/// cap; the server's transcoded source is used instead. An unknown bitrate is not
+/// asserted to be over the cap.
+pub fn select_playback_info_source_for_profile_with_cap<'a>(
+    response: &'a PlaybackInfoResponse,
+    profile: &DeviceProfile,
+    cap: StreamBitrateCap,
+) -> Option<PlaybackInfoSelection<'a>> {
+    let selection = playback_info_candidates_for_profile_with_cap(response, profile, cap).next()?;
     Some(PlaybackInfoSelection {
         source_index: selection.source_index,
         method: selection.method,
@@ -167,6 +205,16 @@ pub fn playback_info_candidates_for_profile<'a>(
     response: &'a PlaybackInfoResponse,
     profile: &'a DeviceProfile,
 ) -> impl Iterator<Item = PlaybackSelection> + 'a {
+    playback_info_candidates_for_profile_with_cap(response, profile, StreamBitrateCap::default())
+}
+
+/// Cap-aware candidate enumeration. An explicit cap only blocks direct methods
+/// whose source bitrate is known to exceed it; transcoding remains eligible.
+pub fn playback_info_candidates_for_profile_with_cap<'a>(
+    response: &'a PlaybackInfoResponse,
+    profile: &'a DeviceProfile,
+    cap: StreamBitrateCap,
+) -> impl Iterator<Item = PlaybackSelection> + 'a {
     response
         .media_sources
         .iter()
@@ -178,9 +226,14 @@ pub fn playback_info_candidates_for_profile<'a>(
                 .container
                 .as_deref()
                 .is_some_and(is_safe_container);
+            let direct_allowed = !cap.blocks_direct(media_source);
             let capabilities = PlaybackSourceCapabilities {
-                supports_direct_play: media_source.supports_direct_play && has_safe_container,
-                supports_direct_stream: media_source.supports_direct_stream && has_safe_container,
+                supports_direct_play: media_source.supports_direct_play
+                    && has_safe_container
+                    && direct_allowed,
+                supports_direct_stream: media_source.supports_direct_stream
+                    && has_safe_container
+                    && direct_allowed,
                 direct_stream_profile_match: direct_stream_match,
                 supports_transcoding: media_source.supports_transcoding,
                 direct_play_profile_match: direct_play_match,
@@ -506,6 +559,84 @@ mod tests {
                     method: selection.method
                 }
             )
+        );
+    }
+
+    fn bitrate_source(bitrate: Option<i32>) -> PlaybackInfoResponse {
+        let mut source = serde_json::json!({
+            "Container": "mkv",
+            "SupportsDirectPlay": true,
+            "SupportsDirectStream": true,
+            "SupportsTranscoding": true,
+            "TranscodingUrl": "/encoded",
+            "MediaStreams": [
+                { "Type": "Video", "Codec": "h264", "BitDepth": 8, "VideoRangeType": "SDR" },
+                { "Type": "Audio", "Codec": "aac", "IsDefault": true, "Index": 1 }
+            ]
+        });
+        if let Some(rate) = bitrate {
+            source["Bitrate"] = serde_json::json!(rate);
+        }
+        serde_json::from_value(serde_json::json!({ "MediaSources": [source] }))
+            .expect("bitrate fixture")
+    }
+
+    #[test]
+    fn explicit_cap_falls_back_to_transcode_when_bitrate_is_known() {
+        let profile = baseline_device_profile();
+        let known = bitrate_source(Some(50_000_000));
+        let cap = StreamBitrateCap {
+            bits_per_second: Some(20_000_000),
+        };
+        let selection = select_playback_info_source_for_profile_with_cap(&known, &profile, cap)
+            .expect("transcode fallback");
+        assert_eq!(selection.method, PlaybackMethod::Transcode);
+
+        let candidates: Vec<_> =
+            playback_info_candidates_for_profile_with_cap(&known, &profile, cap).collect();
+        assert_eq!(candidates.len(), 1, "direct methods must be blocked");
+        assert_eq!(candidates[0].method, PlaybackMethod::Transcode);
+    }
+
+    #[test]
+    fn cap_does_not_claim_enforcement_for_unknown_bitrate_or_no_cap() {
+        let profile = baseline_device_profile();
+        let unknown = bitrate_source(None);
+        let cap = StreamBitrateCap {
+            bits_per_second: Some(20_000_000),
+        };
+        assert_eq!(
+            select_playback_info_source_for_profile_with_cap(&unknown, &profile, cap)
+                .map(|selection| selection.method),
+            Some(PlaybackMethod::DirectPlay),
+            "unknown bitrate is not asserted to exceed the cap"
+        );
+
+        let known = bitrate_source(Some(50_000_000));
+        assert_eq!(
+            select_playback_info_source_for_profile_with_cap(
+                &known,
+                &profile,
+                StreamBitrateCap::default()
+            )
+            .map(|selection| selection.method),
+            Some(PlaybackMethod::DirectPlay),
+            "no requested cap keeps original-quality default"
+        );
+    }
+
+    #[test]
+    fn cap_at_or_above_source_bitrate_keeps_direct_play() {
+        let profile = baseline_device_profile();
+        let known = bitrate_source(Some(20_000_000));
+        let cap = StreamBitrateCap {
+            bits_per_second: Some(20_000_000),
+        };
+        assert!(!cap.blocks_direct(&known.media_sources[0]));
+        assert_eq!(
+            select_playback_info_source_for_profile_with_cap(&known, &profile, cap)
+                .map(|selection| selection.method),
+            Some(PlaybackMethod::DirectPlay)
         );
     }
 }

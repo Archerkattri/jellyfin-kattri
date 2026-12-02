@@ -508,6 +508,11 @@ pub const SETTINGS_MEMORY_HEADING: &str = "settings.memory.heading";
 pub const SETTINGS_VALUE_UNKNOWN: &str = "settings.value.unknown";
 pub const SETTINGS_HEADING_DISPLAY: &str = "settings.heading.display";
 pub const SETTINGS_GENERAL_REDUCE_MOTION: &str = "settings.general.reduce_motion";
+pub const SETTINGS_GENERAL_HOME_HERO_AUTO_ROTATE: &str = "settings.general.home_hero_auto_rotate";
+pub const SETTINGS_GENERAL_HOME_HERO_ROTATION_SECONDS: &str =
+    "settings.general.home_hero_rotation_seconds";
+pub const SETTINGS_GENERAL_HOME_HERO_ROTATION_HELP: &str =
+    "settings.general.home_hero_rotation_help";
 pub const SETTINGS_GENERAL_SCREENSAVER: &str = "settings.general.screensaver";
 pub const SETTINGS_GENERAL_SCREENSAVER_UNIT: &str = "settings.general.screensaver.unit";
 pub const SETTINGS_GENERAL_SCREENSAVER_HELP: &str = "settings.general.screensaver.help";
@@ -1584,6 +1589,9 @@ pub const ALL: &[&str] = &[
     SETTINGS_VALUE_UNKNOWN,
     SETTINGS_HEADING_DISPLAY,
     SETTINGS_GENERAL_REDUCE_MOTION,
+    SETTINGS_GENERAL_HOME_HERO_AUTO_ROTATE,
+    SETTINGS_GENERAL_HOME_HERO_ROTATION_SECONDS,
+    SETTINGS_GENERAL_HOME_HERO_ROTATION_HELP,
     SETTINGS_GENERAL_SCREENSAVER,
     SETTINGS_GENERAL_SCREENSAVER_UNIT,
     SETTINGS_GENERAL_SCREENSAVER_HELP,

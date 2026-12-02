@@ -29,11 +29,12 @@ use jellyfin_api::{
     ClientConfig, DeviceProfile, ErrorClass, GuideWindow, ItemFilter, ItemQuery, ItemSortBy,
     ItemSortOrder, ItemsResponse, JellyfinClient, JellyfinTicks, LiveTvChannelPage,
     LiveTvProgramPage, MediaSegmentType, PlayMethod, PlaybackInfoRequest, PlaybackInfoResponse,
-    PlaybackSourceRequestOptions, PlaylistEntry, PublicSystemInfo, QuickConnectRequest,
-    QuickConnectStatus, Session, UserDto, UserItemDataDto, UserView,
+    PlaybackRequestOverrides, PlaybackSourceRequestOptions, PlaylistEntry, PublicSystemInfo,
+    QuickConnectRequest, QuickConnectStatus, Session, UserDto, UserItemDataDto, UserView,
 };
 use jellyfin_playback_relay::{RelayHandle, RelayPlaybackUrl};
 use kattri_client_core::epoch::Epoch;
+use kattri_client_core::playback_plan::{PlaybackMethod as PlanMethod, StreamBitrateCap};
 use kattri_client_core::playback_reporting::{PlaybackReportAction, PlaybackReportMetadata};
 use kattri_client_core::queue::MAX_QUEUE_LEN;
 use kattri_client_core::quick_connect_poll::PollOutcome;
@@ -131,14 +132,61 @@ pub struct ServerIdentity {
 
 pub struct PreparedPlayback {
     url: RelayPlaybackUrl,
-    relay: RelayHandle,
+    relay: Option<RelayHandle>,
     report_metadata: PlaybackReportMetadata,
     start_time_ticks: Option<i64>,
-    /// A relay replacement for a burned-in subtitle keeps the current pause state.
+    /// A relay replacement (subtitle or quality) keeps the current pause state.
     preserve_paused: Option<bool>,
     subtitle_replacement: bool,
+    /// A quality change negotiated a fresh relay; the host must not tear down report state.
+    quality_replacement: bool,
+    /// Reuse the host's active relay/URL for a same-source DirectPlay replacement.
+    /// This avoids recreating a proven relay when only the quality label changed.
+    reuse_active_relay: bool,
     /// Series GUID for an episode, used by the per-series language memory (M2-10).
     series_id: Option<String>,
+}
+
+/// Data needed to renegotiate the active item's stream under a new bitrate cap.
+///
+/// Unlike a subtitle switch, a quality change needs fresh PlaybackInfo so the
+/// requested cap reaches both the request and the device profile.
+#[derive(Clone, PartialEq, Eq)]
+pub struct QualityChange {
+    pub playback_generation: u64,
+    /// The PlaybackInfo negotiation currently backing the active stream.
+    pub negotiation_id: u64,
+    pub item_id: String,
+    /// The media source id to keep across renegotiation, when it has one.
+    pub source_id: Option<String>,
+    /// Requested cap in bits per second; `None` restores original quality.
+    pub bitrate_cap: Option<u64>,
+    pub start_time_ticks: Option<i64>,
+    /// Whether the active stream was burned-in subtitled, so the choice survives.
+    pub burn_in_subtitles: bool,
+    pub subtitle_stream_index: Option<i32>,
+    /// The proven active relay URL for same-source DirectPlay reuse.
+    pub active_relay_url: Option<String>,
+}
+
+impl std::fmt::Debug for QualityChange {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter
+            .debug_struct("QualityChange")
+            .field("playback_generation", &self.playback_generation)
+            .field("negotiation_id", &self.negotiation_id)
+            .field("item_id", &self.item_id)
+            .field("source_id", &self.source_id)
+            .field("bitrate_cap", &self.bitrate_cap)
+            .field("start_time_ticks", &self.start_time_ticks)
+            .field("burn_in_subtitles", &self.burn_in_subtitles)
+            .field("subtitle_stream_index", &self.subtitle_stream_index)
+            .field(
+                "active_relay_url",
+                &self.active_relay_url.as_ref().map(|_| "[REDACTED]"),
+            )
+            .finish()
+    }
 }
 
 /// Start-of-playback choices that are not part of the negotiated source.
@@ -168,6 +216,44 @@ pub struct BurnInSubtitleReplacement {
 }
 
 impl PreparedPlayback {
+    /// Test-only constructor for a synthetic prepared relay.
+    #[cfg(test)]
+    pub(crate) fn for_test(
+        item_id: impl Into<String>,
+        quality_replacement: bool,
+        start_time_ticks: Option<i64>,
+        preserve_paused: Option<bool>,
+    ) -> Self {
+        use jellyfin_api::PlayMethod;
+        use kattri_client_core::playback_reporting::PlaybackReportMetadata;
+        Self {
+            url: jellyfin_playback_relay::RelayPlaybackUrl::for_test(
+                "http://127.0.0.1:1/r/test/resource",
+            ),
+            relay: Some(jellyfin_playback_relay::RelayHandle::for_test()),
+            report_metadata: PlaybackReportMetadata {
+                item_id: item_id.into(),
+                media_source_id: Some("source-id".into()),
+                live_stream_id: None,
+                live_tune_started_at: None,
+                audio_stream_index: None,
+                subtitle_stream_index: None,
+                play_session_id: Some("play-session".into()),
+                play_method: PlayMethod::Transcode,
+                can_seek: Some(true),
+                repeat_mode: None,
+                playback_order: None,
+                now_playing_queue: None,
+            },
+            start_time_ticks,
+            preserve_paused,
+            subtitle_replacement: false,
+            quality_replacement,
+            reuse_active_relay: false,
+            series_id: None,
+        }
+    }
+
     pub(crate) fn live_stream_id(&self) -> Option<&str> {
         self.report_metadata.live_stream_id.as_deref()
     }
@@ -201,6 +287,14 @@ impl PreparedPlayback {
         self.subtitle_replacement
     }
 
+    pub fn is_quality_replacement(&self) -> bool {
+        self.quality_replacement
+    }
+
+    pub fn reuses_active_relay(&self) -> bool {
+        self.reuse_active_relay
+    }
+
     pub fn subtitle_stream_index(&self) -> Option<i32> {
         self.report_metadata.subtitle_stream_index
     }
@@ -216,11 +310,15 @@ impl PreparedPlayback {
         self.report_metadata.now_playing_queue = Some(now_playing_queue);
     }
 
+    pub fn url(&self) -> &str {
+        self.url.as_str()
+    }
+
     pub fn into_parts(
         self,
     ) -> (
         RelayPlaybackUrl,
-        RelayHandle,
+        Option<RelayHandle>,
         PlaybackReportMetadata,
         Option<i64>,
     ) {
@@ -230,6 +328,10 @@ impl PreparedPlayback {
             self.report_metadata,
             self.start_time_ticks,
         )
+    }
+
+    pub fn into_reuse_parts(self) -> (PlaybackReportMetadata, Option<i64>) {
+        (self.report_metadata, self.start_time_ticks)
     }
 }
 
@@ -871,6 +973,20 @@ pub enum WorkerEvent {
         request_id: u64,
         playback_generation: u64,
         item_id: String,
+    },
+    /// A freshly negotiated relay for an explicit bitrate-cap change.
+    PlaybackQualityPrepared {
+        request_id: u64,
+        playback_generation: u64,
+        item_id: String,
+        playback: Box<PreparedPlayback>,
+    },
+    /// Quality renegotiation failed; the active relay remains untouched.
+    PlaybackQualityFailed {
+        request_id: u64,
+        playback_generation: u64,
+        item_id: String,
+        message: Option<String>,
     },
     /// Intro and outro segments for one item. Only sent when a skip setting is on (M2-08).
     MediaSegmentsLoaded {
@@ -1606,6 +1722,12 @@ pub(crate) enum WorkerCommand {
         name: String,
         tag: Option<String>,
     },
+    GetChapterArtwork {
+        request_id: u64,
+        item_id: String,
+        index: usize,
+        tag: String,
+    },
     GetPrimaryArtwork {
         request_id: u64,
         item_id: String,
@@ -1667,6 +1789,11 @@ pub(crate) enum WorkerCommand {
         source_index: usize,
         subtitle_stream_index: Option<i32>,
         start_time_ticks: Option<i64>,
+    },
+    /// Renegotiate the active item under a new bitrate cap.
+    ChangeQuality {
+        request_id: u64,
+        change: QualityChange,
     },
     CloseLiveStream {
         live_stream_id: String,
@@ -2657,6 +2784,21 @@ impl ApiWorker {
         })
     }
 
+    pub(crate) fn get_chapter_artwork(
+        &self,
+        request_id: u64,
+        item_id: String,
+        index: usize,
+        tag: String,
+    ) -> Result<(), WorkerSubmitError> {
+        self.commands.send(WorkerCommand::GetChapterArtwork {
+            request_id,
+            item_id,
+            index,
+            tag,
+        })
+    }
+
     pub fn get_primary_artwork(
         &self,
         request_id: u64,
@@ -2832,6 +2974,15 @@ impl ApiWorker {
                 subtitle_stream_index: replacement.subtitle_stream_index,
                 start_time_ticks: replacement.start_time_ticks,
             })
+    }
+
+    pub fn change_quality(
+        &self,
+        request_id: u64,
+        change: QualityChange,
+    ) -> Result<(), WorkerSubmitError> {
+        self.commands
+            .send(WorkerCommand::ChangeQuality { request_id, change })
     }
 
     pub fn tune_live_tv_channel(
@@ -5960,6 +6111,23 @@ async fn execute_command(
                 )
                 .await;
             }
+            WorkerCommand::GetChapterArtwork {
+                request_id,
+                item_id,
+                index,
+                tag,
+            } => {
+                start_primary_artwork_load(
+                    request_id,
+                    item_id,
+                    ArtworkImage::Chapter { index, tag },
+                    client.as_ref().cloned(),
+                    session.as_ref().cloned(),
+                    events.clone(),
+                    ctx.clone(),
+                )
+                .await;
+            }
             WorkerCommand::GetPrimaryArtwork {
                 request_id,
                 item_id,
@@ -5968,7 +6136,7 @@ async fn execute_command(
                 start_primary_artwork_load(
                     request_id,
                     item_id,
-                    image_tag,
+                    ArtworkImage::Primary(image_tag),
                     client.as_ref().cloned(),
                     session.as_ref().cloned(),
                     events.clone(),
@@ -6280,6 +6448,77 @@ async fn execute_command(
                                 request_id,
                                 playback_generation,
                                 item_id,
+                            },
+                        )
+                        .await;
+                    }
+                }
+            }
+            WorkerCommand::ChangeQuality { request_id, change } => {
+                let QualityChange {
+                    playback_generation,
+                    negotiation_id,
+                    item_id,
+                    source_id,
+                    bitrate_cap,
+                    start_time_ticks,
+                    burn_in_subtitles,
+                    subtitle_stream_index,
+                    active_relay_url,
+                } = change;
+                let result = match (client.as_ref(), session.as_ref()) {
+                    (Some(client), Some(session)) => {
+                        prepare_quality_replacement(QualityReplacementPreparation {
+                            client,
+                            session,
+                            cached: playback_info_cache.as_ref(),
+                            change: QualityChange {
+                                playback_generation,
+                                negotiation_id,
+                                item_id: item_id.clone(),
+                                source_id: source_id.clone(),
+                                bitrate_cap,
+                                start_time_ticks,
+                                burn_in_subtitles,
+                                subtitle_stream_index,
+                                active_relay_url,
+                            },
+                            relay_http: &mut relay_http,
+                        })
+                        .await
+                    }
+                    _ => Err(ApiError::InvalidConfiguration),
+                };
+                match result {
+                    Ok(playback) => {
+                        send_event(
+                            events,
+                            ctx,
+                            WorkerEvent::PlaybackQualityPrepared {
+                                request_id,
+                                playback_generation,
+                                item_id,
+                                playback: Box::new(playback),
+                            },
+                        )
+                        .await;
+                    }
+                    Err(error) => {
+                        let message = match error {
+                            ApiError::InvalidResponse => Some(
+                                "The requested quality could not be verified for the current stream; the current stream is unchanged."
+                                    .to_owned(),
+                            ),
+                            _ => None,
+                        };
+                        send_event(
+                            events,
+                            ctx,
+                            WorkerEvent::PlaybackQualityFailed {
+                                request_id,
+                                playback_generation,
+                                item_id,
+                                message,
                             },
                         )
                         .await;
@@ -7229,6 +7468,9 @@ async fn execute_command(
             WorkerCommand::DownloadsList => {
                 let event = downloads::list_event(downloads.as_ref());
                 send_event(events, ctx, event).await;
+                if let Some(event) = downloads::background_error_event(downloads.as_ref()) {
+                    send_event(events, ctx, event).await;
+                }
             }
             WorkerCommand::DownloadStart { item_id } => {
                 let event = match (client.as_ref(), session.as_ref()) {
@@ -7955,10 +8197,15 @@ async fn start_person_artwork_load(
     }
 }
 
+enum ArtworkImage {
+    Primary(Option<String>),
+    Chapter { index: usize, tag: String },
+}
+
 async fn start_primary_artwork_load(
     request_id: u64,
     item_id: String,
-    image_tag: Option<String>,
+    image: ArtworkImage,
     client: Option<JellyfinClient>,
     session: Option<Session>,
     events: WorkerSink,
@@ -7974,7 +8221,20 @@ async fn start_primary_artwork_load(
         return;
     };
 
-    let result = (client.get_primary_image(&session, &item_id, image_tag.as_deref())).await;
+    let (result, item_id) = match image {
+        ArtworkImage::Chapter { index, tag } => (
+            client
+                .get_chapter_image(&session, &item_id, index, &tag)
+                .await,
+            format!("{item_id}:chapter:{index}"),
+        ),
+        ArtworkImage::Primary(tag) => (
+            client
+                .get_primary_image(&session, &item_id, tag.as_deref())
+                .await,
+            item_id,
+        ),
+    };
     match result {
         Ok(bytes) => match decode_artwork(bytes, false, &events).await {
             Ok((width, height, rgba)) => {
@@ -8616,10 +8876,12 @@ fn prepare_playback(preparation: PlaybackPreparation<'_>) -> Result<PreparedPlay
         subtitle_stream_index,
         start_time_ticks: start_time_ticks.map(JellyfinTicks::from_ticks),
     };
+    let burn_in = (!cached.is_audio)
+        .then(|| burn_in_subtitle(burn_in_subtitles, play_method, subtitle_stream_index))
+        .flatten();
     let request = if cached.is_audio {
         client.build_audio_playback_source_request(session, options)
     } else {
-        let burn_in = burn_in_subtitle(burn_in_subtitles, play_method, subtitle_stream_index);
         client.build_playback_source_request_with_burn_in_subtitle(session, options, burn_in)
     }
     .map_err(|error| error.to_string())?;
@@ -8635,15 +8897,17 @@ fn prepare_playback(preparation: PlaybackPreparation<'_>) -> Result<PreparedPlay
     .map_err(|error| error.to_string())?;
     Ok(PreparedPlayback {
         url,
-        relay,
+        relay: Some(relay),
         start_time_ticks,
         report_metadata: PlaybackReportMetadata {
             item_id: item_id.to_owned(),
             media_source_id: media_source.id.clone(),
             live_stream_id: media_source.live_stream_id.clone(),
             live_tune_started_at: None,
-            audio_stream_index: media_source.default_audio_stream_index,
-            subtitle_stream_index,
+            // Defaults do not identify mpv's local tracks, and a transcode URL can
+            // override the requested audio index. Burn-in explicitly replaces its URL index.
+            audio_stream_index: None,
+            subtitle_stream_index: burn_in.and(subtitle_stream_index),
             play_session_id: cached.response.play_session_id.clone(),
             play_method,
             can_seek: None,
@@ -8654,6 +8918,8 @@ fn prepare_playback(preparation: PlaybackPreparation<'_>) -> Result<PreparedPlay
         series_id: None,
         preserve_paused: None,
         subtitle_replacement: false,
+        quality_replacement: false,
+        reuse_active_relay: false,
     })
 }
 
@@ -8683,7 +8949,10 @@ async fn prepare_transcoded_subtitle_replacement(
         subtitle_stream_index,
         start_time_ticks,
     )?;
-    let response = client.playback_info(session, &item_id, &request).await?;
+    let response = match client.playback_info(session, &item_id, &request).await {
+        Ok(r) => r,
+        Err(e) => return Err(e),
+    };
     if response.error_code.is_some() {
         return Err(ApiError::InvalidResponse);
     }
@@ -8752,6 +9021,211 @@ fn transcoded_subtitle_replacement_request(
     request.start_time_ticks = start_time_ticks.filter(|ticks| *ticks > 0);
     request.always_burn_in_subtitle_when_transcoding = Some(subtitle_stream_index.is_some());
     Ok((source_id.to_owned(), request))
+}
+
+struct QualityReplacementPreparation<'a> {
+    client: &'a JellyfinClient,
+    session: &'a Session,
+    cached: Option<&'a CachedPlaybackInfo>,
+    change: QualityChange,
+    relay_http: &'a mut Option<jellyfin_playback_relay::HttpClient>,
+}
+
+/// Renegotiate the active item under an explicit bitrate cap.
+///
+/// The outgoing relay stays selected until this returns, so a failure leaves the
+/// viewer on the previous stream. The cap reaches both the request and the device
+/// profile; selection refuses a too-high direct source when its bitrate is known.
+async fn prepare_quality_replacement(
+    preparation: QualityReplacementPreparation<'_>,
+) -> Result<PreparedPlayback, ApiError> {
+    let QualityReplacementPreparation {
+        client,
+        session,
+        cached,
+        change,
+        relay_http,
+    } = preparation;
+    let QualityChange {
+        negotiation_id,
+        item_id,
+        source_id,
+        bitrate_cap,
+        start_time_ticks,
+        burn_in_subtitles,
+        subtitle_stream_index,
+        active_relay_url,
+        playback_generation: _,
+    } = change;
+    let cached = cached.filter(|cached| {
+        cached.request_id == negotiation_id && cached.item_id == item_id && !cached.is_audio
+    });
+    let Some(cached) = cached else {
+        return Err(ApiError::InvalidResponse);
+    };
+    let base_profile = cached.request.device_profile.clone().unwrap_or_default();
+    let request = PlaybackInfoRequest::for_mpv_profile(
+        base_profile.with_bitrate_cap(bitrate_cap),
+        PlaybackRequestOverrides {
+            max_streaming_bitrate: bitrate_cap,
+            force_transcode: false,
+        },
+    );
+    let response = client.playback_info(session, &item_id, &request).await?;
+    if response.error_code.is_some() {
+        return Err(ApiError::InvalidResponse);
+    }
+    let cap = StreamBitrateCap {
+        bits_per_second: bitrate_cap,
+    };
+    let profile = request.device_profile.clone().unwrap_or_default();
+    let selection =
+        kattri_client_core::playback_plan::select_playback_info_source_for_profile_with_cap(
+            &response, &profile, cap,
+        )
+        .ok_or(ApiError::InvalidResponse)?;
+    // Keep the negotiated media source identity across the renegotiation when the
+    // server still offers a cap-eligible method on it; otherwise use the first
+    // cap-eligible source from the profile-aware selection.
+    let source_index = source_id
+        .as_deref()
+        .and_then(|wanted| {
+            response
+                .media_sources
+                .iter()
+                .position(|source| source.id.as_deref() == Some(wanted))
+        })
+        .filter(|candidate| {
+            kattri_client_core::playback_plan::playback_info_candidates_for_profile_with_cap(
+                &response, &profile, cap,
+            )
+            .any(|candidate_selection| candidate_selection.source_index == *candidate)
+        })
+        .unwrap_or(selection.source_index);
+    // Recompute the best method for the source actually chosen, so the method can
+    // never belong to a different source than the one whose URL is built.
+    let method = kattri_client_core::playback_plan::playback_info_candidates_for_profile_with_cap(
+        &response, &profile, cap,
+    )
+    .find(|candidate| candidate.source_index == source_index)
+    .map(|candidate| match candidate.method {
+        PlanMethod::DirectPlay => PlayMethod::DirectPlay,
+        PlanMethod::DirectStream => PlayMethod::DirectStream,
+        PlanMethod::Transcode => PlayMethod::Transcode,
+    })
+    .unwrap_or_else(|| match selection.method {
+        PlanMethod::DirectPlay => PlayMethod::DirectPlay,
+        PlanMethod::DirectStream => PlayMethod::DirectStream,
+        PlanMethod::Transcode => PlayMethod::Transcode,
+    });
+    // A finite cap cannot be truthfully enforced by DirectPlay/DirectStream when
+    // the selected source bitrate is unknown. Reject unless the same source has a
+    // verifiable cap-enforcing transcode alternative.
+    if bitrate_cap.is_some_and(|cap_bps| cap_bps > 0)
+        && matches!(method, PlayMethod::DirectPlay | PlayMethod::DirectStream)
+    {
+        let source_bitrate_known = response
+            .media_sources
+            .get(source_index)
+            .and_then(|source| source.bitrate)
+            .is_some_and(|bitrate| bitrate > 0);
+        if !source_bitrate_known {
+            let has_transcode_alternative =
+                kattri_client_core::playback_plan::playback_info_candidates_for_profile_with_cap(
+                    &response, &profile, cap,
+                )
+                .any(|candidate| {
+                    candidate.source_index == source_index
+                        && candidate.method == PlanMethod::Transcode
+                });
+            if !has_transcode_alternative {
+                return Err(ApiError::InvalidResponse);
+            }
+        }
+    }
+    let rebuilt = CachedPlaybackInfo {
+        request_id: negotiation_id,
+        item_id: item_id.clone(),
+        is_audio: false,
+        request,
+        response,
+    };
+    let same_proven_direct_play = active_relay_url.as_deref().is_some_and(|_| {
+        let method_ok = matches!(method, PlayMethod::DirectPlay | PlayMethod::DirectStream);
+        let burn_ok = !burn_in_subtitles;
+        let source_ok = source_id
+            .as_deref()
+            .and_then(|wanted| {
+                rebuilt
+                    .response
+                    .media_sources
+                    .get(source_index)
+                    .and_then(|source| source.id.as_deref())
+                    .map(|id| id == wanted)
+            })
+            .unwrap_or(false);
+        method_ok && burn_ok && source_ok
+    });
+    if same_proven_direct_play {
+        let Some(active_relay_url) = active_relay_url else {
+            return Err(ApiError::InvalidResponse);
+        };
+        let media_source = rebuilt
+            .response
+            .media_sources
+            .get(source_index)
+            .ok_or(ApiError::InvalidResponse)?;
+        let burn_in = (!rebuilt.is_audio)
+            .then(|| burn_in_subtitle(burn_in_subtitles, method, subtitle_stream_index))
+            .flatten();
+        let url =
+            jellyfin_playback_relay::RelayPlaybackUrl::from_existing_loopback(active_relay_url)
+                .map_err(|_| ApiError::InvalidResponse)?;
+        let mut playback = PreparedPlayback {
+            url,
+            relay: None,
+            start_time_ticks,
+            report_metadata: PlaybackReportMetadata {
+                item_id: item_id.clone(),
+                media_source_id: media_source.id.clone(),
+                live_stream_id: media_source.live_stream_id.clone(),
+                live_tune_started_at: None,
+                audio_stream_index: None,
+                subtitle_stream_index: burn_in.and(subtitle_stream_index),
+                play_session_id: rebuilt.response.play_session_id.clone(),
+                play_method: method,
+                can_seek: None,
+                repeat_mode: None,
+                playback_order: None,
+                now_playing_queue: None,
+            },
+            series_id: None,
+            preserve_paused: None,
+            subtitle_replacement: false,
+            quality_replacement: true,
+            reuse_active_relay: true,
+        };
+        playback.set_resume_position_ticks(start_time_ticks);
+        return Ok(playback);
+    }
+
+    let mut playback = prepare_playback(PlaybackPreparation {
+        client: Some(client),
+        session: Some(session),
+        cached: Some(&rebuilt),
+        negotiation_id,
+        item_id: &item_id,
+        source_index,
+        play_method: method,
+        start_time_ticks,
+        burn_in_subtitles,
+        subtitle_stream_index_override: Some(subtitle_stream_index),
+        relay_http,
+    })
+    .map_err(|_| ApiError::InvalidResponse)?;
+    playback.set_resume_position_ticks(start_time_ticks);
+    playback.quality_replacement = true;
+    Ok(playback)
 }
 
 async fn tune_live_tv(
@@ -9540,6 +10014,13 @@ mod live_tv_worker_tests {
     async fn spawn_fixture(
         playback_status: u16,
     ) -> (String, Arc<Mutex<Vec<CapturedRequest>>>, JoinHandle<()>) {
+        spawn_fixture_with_playback_info(playback_status, None).await
+    }
+
+    async fn spawn_fixture_with_playback_info(
+        playback_status: u16,
+        playback_info_body: Option<Value>,
+    ) -> (String, Arc<Mutex<Vec<CapturedRequest>>>, JoinHandle<()>) {
         let listener = TcpListener::bind("127.0.0.1:0")
             .await
             .expect("bind in-process Jellyfin fixture");
@@ -9549,8 +10030,9 @@ mod live_tv_worker_tests {
         let task = tokio::spawn(async move {
             while let Ok((stream, _)) = listener.accept().await {
                 let captured = captured.clone();
+                let playback_info_body = playback_info_body.clone();
                 tokio::spawn(async move {
-                    serve_request(stream, captured, playback_status).await;
+                    serve_request(stream, captured, playback_status, playback_info_body).await;
                 });
             }
         });
@@ -9561,6 +10043,7 @@ mod live_tv_worker_tests {
         mut stream: TcpStream,
         requests: Arc<Mutex<Vec<CapturedRequest>>>,
         playback_status: u16,
+        playback_info_body: Option<Value>,
     ) {
         let mut bytes = Vec::new();
         let mut chunk = [0_u8; 4096];
@@ -9632,7 +10115,7 @@ mod live_tv_worker_tests {
             ),
             path if path.ends_with("/PlaybackInfo") => (
                 playback_status,
-                json!({
+                playback_info_body.unwrap_or_else(|| json!({
                     "MediaSources": [{
                         "Protocol": "File", "Id": "negotiated-source", "Container": "mp4",
                         "SupportsDirectPlay": false, "SupportsDirectStream": false,
@@ -9647,7 +10130,7 @@ mod live_tv_worker_tests {
                     }],
                     "PlaySessionId": "negotiated-play-session",
                     "PrivateFixtureValue": PRIVATE_VALUE,
-                }),
+                })),
             ),
             path if path.split('?').next() == Some("/Videos/live/master.m3u8") => {
                 (200, Value::Null)
@@ -9696,6 +10179,80 @@ mod live_tv_worker_tests {
             .await
             .expect("authenticate to in-process fixture");
         (client, session)
+    }
+
+    #[tokio::test]
+    async fn prepared_reporting_uses_only_explicit_server_burn_in() {
+        use super::{CachedPlaybackInfo, PlaybackPreparation, prepare_playback};
+        use jellyfin_api::{PlaybackInfoRequest, PlaybackInfoResponse};
+
+        let (base_url, _requests, fixture) = spawn_fixture(200).await;
+        let (client, session) = authenticated_client(&base_url).await;
+        let response: PlaybackInfoResponse = serde_json::from_value(json!({
+            "MediaSources": [
+                {"Id": "first", "Container": "mp4", "SupportsDirectPlay": true,
+                 "SupportsDirectStream": true, "SupportsTranscoding": true,
+                 "TranscodingUrl": "/Videos/live/master.m3u8?audioStreamIndex=99&subtitleStreamIndex=88",
+                 "DefaultAudioStreamIndex": 0, "DefaultSubtitleStreamIndex": 0},
+                {"Id": "alternate", "Container": "mp4", "SupportsDirectPlay": true,
+                 "SupportsDirectStream": true, "SupportsTranscoding": true,
+                 "TranscodingUrl": "/Videos/live/master.m3u8?audioStreamIndex=99&subtitleStreamIndex=88",
+                 "DefaultAudioStreamIndex": 13, "DefaultSubtitleStreamIndex": 17}
+            ]
+        })).expect("valid negotiated response");
+        let mut cached = CachedPlaybackInfo {
+            request_id: 1,
+            item_id: CHANNEL_ID.to_owned(),
+            is_audio: false,
+            request: PlaybackInfoRequest::default(),
+            response,
+        };
+        let mut relay_http = None;
+        for (source_index, method, burn, override_index, audio, expected) in [
+            (0, PlayMethod::DirectPlay, false, None, false, None),
+            (1, PlayMethod::DirectStream, true, None, false, None),
+            (1, PlayMethod::Transcode, false, None, false, None),
+            (1, PlayMethod::Transcode, true, None, false, Some(17)),
+            (0, PlayMethod::Transcode, true, None, false, Some(0)),
+            (
+                1,
+                PlayMethod::Transcode,
+                true,
+                Some(Some(31)),
+                false,
+                Some(31),
+            ),
+            (1, PlayMethod::Transcode, true, Some(None), false, None),
+            (1, PlayMethod::Transcode, true, None, true, None),
+        ] {
+            cached.is_audio = audio;
+            let playback = prepare_playback(PlaybackPreparation {
+                client: Some(&client),
+                session: Some(&session),
+                cached: Some(&cached),
+                negotiation_id: 1,
+                item_id: CHANNEL_ID,
+                source_index,
+                play_method: method,
+                start_time_ticks: None,
+                burn_in_subtitles: burn,
+                subtitle_stream_index_override: override_index,
+                relay_http: &mut relay_http,
+            })
+            .expect("prepare playback");
+            let (_, _, metadata, _) = playback.into_parts();
+            assert_eq!(metadata.audio_stream_index, None);
+            assert_eq!(metadata.subtitle_stream_index, expected);
+            assert_eq!(
+                metadata.media_source_id.as_deref(),
+                Some(if source_index == 0 {
+                    "first"
+                } else {
+                    "alternate"
+                })
+            );
+        }
+        fixture.abort();
     }
 
     fn playback_command(profile: DeviceProfile) -> WorkerCommand {
@@ -9815,7 +10372,10 @@ mod live_tv_worker_tests {
         assert!(captured[2].body["DeviceProfile"].is_object());
         assert!(captured[3].path.starts_with("/Videos/live/master.m3u8"));
         drop(captured);
-        relay.shutdown().expect("stop loopback relay");
+        relay
+            .expect("relay handle")
+            .shutdown()
+            .expect("stop loopback relay");
         fixture.abort();
     }
 
@@ -9896,6 +10456,7 @@ mod live_tv_worker_tests {
             WorkerEvent::PlaybackReportFailed { request_id: 88, message }
                 if message.contains("500") && !message.contains(PRIVATE_VALUE)
         ));
+
         let captured = requests.lock().expect("fixture request lock");
         assert_eq!(captured.len(), 3);
         assert_eq!(captured[1].path, "/Sessions/Playing/Stopped");
@@ -9903,6 +10464,156 @@ mod live_tv_worker_tests {
             captured[2].path,
             format!("/LiveStreams/Close?liveStreamId={LIVE_STREAM_ID}")
         );
+        fixture.abort();
+    }
+
+    #[tokio::test]
+    async fn quality_replacement_rejects_unverified_finite_cap_without_verifiable_alternative() {
+        use super::{
+            CachedPlaybackInfo, QualityChange, QualityReplacementPreparation,
+            prepare_quality_replacement,
+        };
+        use jellyfin_api::{
+            PlaybackInfoRequest, PlaybackInfoResponse, PlaybackRequestOverrides,
+            baseline_device_profile,
+        };
+
+        let playback_info = json!({
+            "MediaSources": [{
+                "Id": "source-1",
+                "Container": "mkv",
+                "SupportsDirectPlay": true,
+                "SupportsDirectStream": true,
+                "SupportsTranscoding": false,
+                "Bitrate": null,
+                "MediaStreams": [
+                    {"Type": "Video", "Codec": "h264", "Width": 1920, "Height": 1080, "BitDepth": 8, "VideoRangeType": "SDR"},
+                    {"Type": "Audio", "Codec": "aac", "Channels": 2, "IsDefault": true, "Index": 1}
+                ]
+            }]
+        });
+        let (base_url, _requests, fixture) =
+            spawn_fixture_with_playback_info(200, Some(playback_info.clone())).await;
+        let (client, session) = authenticated_client(&base_url).await;
+        let response: PlaybackInfoResponse =
+            serde_json::from_value(playback_info).expect("valid playback info response");
+        let cached = CachedPlaybackInfo {
+            request_id: 1,
+            item_id: "item-1".to_owned(),
+            is_audio: false,
+            request: PlaybackInfoRequest::for_mpv_profile(
+                baseline_device_profile(),
+                PlaybackRequestOverrides::default(),
+            ),
+            response,
+        };
+        let mut relay_http = None;
+        let result = prepare_quality_replacement(QualityReplacementPreparation {
+            client: &client,
+            session: &session,
+            cached: Some(&cached),
+            change: QualityChange {
+                playback_generation: 7,
+                negotiation_id: 1,
+                item_id: "item-1".to_owned(),
+                source_id: Some("source-1".to_owned()),
+                bitrate_cap: Some(4_000_000),
+                start_time_ticks: None,
+                burn_in_subtitles: false,
+                subtitle_stream_index: None,
+                active_relay_url: Some("http://127.0.0.1:9/active".to_owned()),
+            },
+            relay_http: &mut relay_http,
+        })
+        .await;
+        let error = match result {
+            Ok(_) => panic!("unknown-bitrate direct play cannot prove a finite cap"),
+            Err(error) => error,
+        };
+
+        assert!(
+            matches!(error, jellyfin_api::ApiError::InvalidResponse),
+            "unverified finite cap should be rejected as invalid response: {error:?}"
+        );
+        fixture.abort();
+    }
+
+    #[tokio::test]
+    async fn quality_replacement_reuses_same_proven_direct_play_relay() {
+        use super::{
+            CachedPlaybackInfo, QualityChange, QualityReplacementPreparation,
+            prepare_quality_replacement,
+        };
+        use jellyfin_api::{
+            PlaybackInfoRequest, PlaybackInfoResponse, PlaybackRequestOverrides,
+            baseline_device_profile,
+        };
+
+        let playback_info = json!({
+            "MediaSources": [{
+                "Id": "source-1",
+                "Container": "mkv",
+                "Path": "/media/movie.mkv",
+                "SupportsDirectPlay": true,
+                "SupportsDirectStream": true,
+                "SupportsTranscoding": true,
+                "Bitrate": 20_000_000,
+                "MediaStreams": [
+                    {"Type": "Video", "Codec": "h264", "Width": 1920, "Height": 1080, "BitDepth": 8, "VideoRangeType": "SDR"},
+                    {"Type": "Audio", "Codec": "aac", "Channels": 2, "IsDefault": true, "Index": 1}
+                ]
+            }]
+        });
+        let (base_url, _requests, fixture) =
+            spawn_fixture_with_playback_info(200, Some(playback_info.clone())).await;
+        let (client, session) = authenticated_client(&base_url).await;
+        let response: PlaybackInfoResponse =
+            serde_json::from_value(playback_info).expect("valid playback info response");
+        let cached = CachedPlaybackInfo {
+            request_id: 1,
+            item_id: "item-1".to_owned(),
+            is_audio: false,
+            request: PlaybackInfoRequest::for_mpv_profile(
+                baseline_device_profile(),
+                PlaybackRequestOverrides::default(),
+            ),
+            response,
+        };
+        let mut relay_http = None;
+        let result = prepare_quality_replacement(QualityReplacementPreparation {
+            client: &client,
+            session: &session,
+            cached: Some(&cached),
+            change: QualityChange {
+                playback_generation: 11,
+                negotiation_id: 1,
+                item_id: "item-1".to_owned(),
+                source_id: Some("source-1".to_owned()),
+                bitrate_cap: None,
+                start_time_ticks: Some(123),
+                burn_in_subtitles: false,
+                subtitle_stream_index: None,
+                active_relay_url: Some("http://127.0.0.1:12345/active".to_owned()),
+            },
+            relay_http: &mut relay_http,
+        })
+        .await;
+        let prepared = match result {
+            Ok(p) => p,
+            Err(e) => panic!("same proven direct play should reuse active relay: {e:?}"),
+        };
+
+        assert!(prepared.is_quality_replacement(), "quality replacement");
+        assert!(
+            prepared.reuses_active_relay(),
+            "should reuse active relay, url={}",
+            prepared.url()
+        );
+        assert_eq!(prepared.url(), "http://127.0.0.1:12345/active");
+        let (metadata, resume_ticks) = prepared.into_reuse_parts();
+        assert_eq!(metadata.item_id, "item-1");
+        assert_eq!(metadata.media_source_id.as_deref(), Some("source-1"));
+        assert_eq!(resume_ticks, Some(123));
         fixture.abort();
     }
 }

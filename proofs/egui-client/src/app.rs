@@ -18,8 +18,8 @@ use crate::worker::update::{ApplyRequest, UpdateState, UpdateStatus, prepare};
 use crate::worker::{
     AdminUserOperation, ApiWorker, BurnInSubtitleReplacement, ClientTlsFiles, HomeCatalogData,
     HomeCatalogKind, HomeRowKind, LIBRARY_TAB_LIMIT, PlaybackStartOptions, PlaylistMutationKind,
-    PreparedPlayback, SavedSignInRequest, ServerIdentity, SyncPlayAction, SyncPlayCommand,
-    WorkerEvent, WorkerSubmitError,
+    PreparedPlayback, QualityChange, SavedSignInRequest, ServerIdentity, SyncPlayAction,
+    SyncPlayCommand, WorkerEvent, WorkerSubmitError,
 };
 use jellyfin_api::remote_command::RemoteCommand;
 use jellyfin_api::session_reporting::QueueItem;
@@ -59,7 +59,9 @@ use kattri_client_core::remote::{LocalAction, local_action};
 use kattri_client_core::retry::{RetryDecision, RetryPolicy, RetrySchedule};
 use kattri_client_core::search::{SearchDebouncer, SearchInputAction};
 use kattri_client_core::segments::{MediaSegment, SkipSettings};
-use kattri_client_core::subtitle_replace::{PendingReplacement, SubtitleReplaceMachine};
+use kattri_client_core::subtitle_replace::{
+    PendingQualityChange, PendingReplacement, QualityChangeMachine, SubtitleReplaceMachine,
+};
 use kattri_client_core::syncplay::playback::group_command_from_wire;
 use kattri_client_core::syncplay::{
     ClockEstimate, ClockEstimator, DriftController, GroupCommand, LocalAction as GroupAction,
@@ -871,8 +873,11 @@ mod connection_boundary_tests {
             .insert("old-episode".to_owned(), texture);
         app.episode_thumbnail_pending
             .insert(81, "old-episode".to_owned());
-        app.episode_thumbnail_queue
-            .push_back(("queued-episode".to_owned(), "queued-tag".to_owned()));
+        app.episode_thumbnail_queue.push_back((
+            "queued-episode".to_owned(),
+            "queued-tag".to_owned(),
+            None,
+        ));
         app.similar.items = vec![item("old-similar")];
     }
 
@@ -2134,6 +2139,23 @@ struct BurnInSubtitleReplacementLoad {
     queued: bool,
 }
 
+/// An attempted quality change waiting for the freshly negotiated relay to open.
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct QualityChangeLoad {
+    request_id: u64,
+    playback_generation: u64,
+    item_id: String,
+    /// The bitrate cap this change requested, for honest feedback.
+    bitrate_cap: Option<u64>,
+    /// The persisted cap before this replacement was requested. Restored on
+    /// failed or superseded handoffs so a never-loaded replacement cannot commit.
+    previous_persisted_cap: Option<u64>,
+    position_ticks: i64,
+    was_paused: bool,
+    rollback: bool,
+    queued: bool,
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum BurnInReplacementEnd {
     None,
@@ -2416,6 +2438,10 @@ pub struct KattriApp {
     burn_in_replace: SubtitleReplaceMachine,
     burn_in_subtitle_replacement_load: Option<BurnInSubtitleReplacementLoad>,
     burn_in_subtitle_feedback: Option<String>,
+    /// The in-flight explicit bitrate-cap change; results are bound to its attempt.
+    quality_change: QualityChangeMachine,
+    quality_change_load: Option<QualityChangeLoad>,
+    quality_change_feedback: Option<String>,
     mid_stream_recoveries: u8,
     /// A prepared episode waiting for its item record, which carries the series ID (M2-10).
     /// Kept with its start request ID, so a newer request drops it.
@@ -2488,7 +2514,7 @@ pub struct KattriApp {
     pub(crate) episode_thumbnails: HashMap<String, egui::TextureHandle>,
     episode_thumbnail_pending: HashMap<u64, String>,
     /// Episode stills waiting for room in the worker's bounded artwork queue.
-    episode_thumbnail_queue: std::collections::VecDeque<(String, String)>,
+    episode_thumbnail_queue: std::collections::VecDeque<(String, String, Option<usize>)>,
     /// The user's playlists for the card menu's Add to playlist.
     menu_playlists: crate::ui::item_menu::MenuPlaylists,
     /// The server's collections for the administrator entry Add to collection.
@@ -2740,6 +2766,9 @@ impl KattriApp {
         if replacement_was_paused == Some(false) {
             self.queue_player_intent(LocalAction::Play, false);
         }
+        self.quality_change.reset();
+        self.quality_change_load = None;
+        self.quality_change_feedback = None;
         self.playback_info = None;
         self.playback_loading = false;
         self.playback_error = None;
@@ -3108,6 +3137,9 @@ impl KattriApp {
             burn_in_replace: SubtitleReplaceMachine::new(),
             burn_in_subtitle_replacement_load: None,
             burn_in_subtitle_feedback: None,
+            quality_change: QualityChangeMachine::new(),
+            quality_change_load: None,
+            quality_change_feedback: None,
             mid_stream_recoveries: 0,
             held_playback: None,
             browse_context: None,
@@ -3437,6 +3469,17 @@ impl KattriApp {
     }
 
     /// Playback settings of the running profile: skip switches and the outro delay (M2-08).
+    /// Cached chapter metadata for the exact item playing, never a different details page.
+    pub fn cached_playback_chapters(&self, item_id: &str) -> &[jellyfin_api::ChapterInfo] {
+        self.browse
+            .details
+            .selected_details
+            .as_ref()
+            .filter(|item| item.id == item_id)
+            .and_then(|item| item.chapters.as_deref())
+            .unwrap_or_default()
+    }
+
     pub fn playback_settings(&self) -> &kattri_settings::PlaybackSettings {
         &self.settings.settings().playback
     }
@@ -3517,6 +3560,23 @@ impl KattriApp {
         self.burn_in_subtitle_feedback.as_deref()
     }
 
+    /// The requested cap currently applied to the active negotiation. `None` is original.
+    pub fn quality_cap_bps(&self) -> Option<u64> {
+        nonzero_cap(self.playback_overrides.max_streaming_bitrate)
+    }
+
+    pub fn quality_change_feedback(&self) -> Option<&str> {
+        self.quality_change_feedback.as_deref()
+    }
+
+    /// True while a quality or subtitle handoff owns the active relay.
+    pub fn quality_change_in_flight(&self) -> bool {
+        self.quality_change.is_pending()
+            || self.quality_change_load.is_some()
+            || self.burn_in_replace.is_pending()
+            || self.burn_in_subtitle_replacement_load.is_some()
+    }
+
     /// A terminal rollback failure must end the host's generation-scoped SyncPlay bridge.
     pub fn take_terminal_burn_in_replacement_failure(&mut self) -> Option<u64> {
         self.burn_in_replace.take_terminal_failure()
@@ -3572,6 +3632,164 @@ impl KattriApp {
         .then_some(was_paused)
     }
 
+    /// Request an explicit bitrate cap for the active video.
+    ///
+    /// Returns the pause state captured for the handoff, so the host can hold the
+    /// outgoing frame while the new relay is negotiated. `None` means no change
+    /// was started (invalid state, a competing handoff, or an unavailable position).
+    /// The old relay stays selected until the new one is prepared successfully.
+    pub fn select_quality(
+        &mut self,
+        bitrate_cap: Option<u64>,
+        active_relay_url: Option<&str>,
+    ) -> Option<bool> {
+        let active = self.active_playback.clone()?;
+        // One handoff at a time: a subtitle switch and a quality change cannot
+        // both own the outgoing relay.
+        if self.burn_in_replace.is_pending()
+            || self.burn_in_subtitle_replacement_load.is_some()
+            || self.quality_change.is_pending()
+            || self.quality_change_load.is_some()
+        {
+            self.quality_change_feedback =
+                Some("Another stream change is still in progress.".into());
+            return None;
+        }
+        let current_cap = nonzero_cap(self.playback_overrides.max_streaming_bitrate);
+        let requested_cap = nonzero_cap(bitrate_cap);
+        if current_cap == requested_cap {
+            return None;
+        }
+        // Same-source known DirectPlay/DirectStream already delivers the source
+        // at its known bitrate. A cap at/above that bitrate, or Auto, cannot
+        // change delivery; return locally with truthful feedback and no
+        // persisted/requested handoff state.
+        if matches!(
+            active.selection.method,
+            PlaybackMethod::DirectPlay | PlaybackMethod::DirectStream
+        ) && let Some(source_bitrate) = self
+            .playback_info
+            .as_ref()
+            .and_then(|info| info.media_sources.get(active.selection.source_index))
+            .and_then(|source| source.bitrate)
+            .filter(|bitrate| *bitrate > 0)
+            .map(|bitrate| bitrate as u64)
+        {
+            let no_change = match requested_cap {
+                None => true,
+                Some(cap) => cap >= source_bitrate,
+            };
+            if no_change {
+                self.quality_change_feedback = Some(
+                    "Already playing this source at direct quality; no quality change needed."
+                        .into(),
+                );
+                return None;
+            }
+        }
+        let Some(position) = self.active_player_position_for(&active.item_id) else {
+            self.quality_change_feedback =
+                Some("The player position is not available; try again shortly.".into());
+            return None;
+        };
+        let Some(was_paused) = position.paused else {
+            self.quality_change_feedback =
+                Some("The player pause state is not available; try again shortly.".into());
+            return None;
+        };
+        if self.queue_quality_change(
+            active,
+            bitrate_cap,
+            position.position_ticks,
+            was_paused,
+            false,
+            active_relay_url,
+        ) {
+            Some(was_paused)
+        } else {
+            None
+        }
+    }
+
+    fn queue_quality_change(
+        &mut self,
+        active: ActivePlayback,
+        bitrate_cap: Option<u64>,
+        position_ticks: i64,
+        was_paused: bool,
+        rollback: bool,
+        active_relay_url: Option<&str>,
+    ) -> bool {
+        let request_id = self.allocate_request_id();
+        let source_id = self
+            .playback_info
+            .as_ref()
+            .and_then(|info| info.media_sources.get(active.selection.source_index))
+            .and_then(|source| source.id.clone())
+            .filter(|id| !id.is_empty());
+        let burn_in_subtitles = active.burn_in_subtitle_stream_index.is_some();
+        let result = self
+            .worker
+            .as_ref()
+            .ok_or(WorkerSubmitError::Stopped)
+            .and_then(|worker| {
+                worker.change_quality(
+                    request_id,
+                    QualityChange {
+                        playback_generation: active.start_request_id,
+                        negotiation_id: active.options_request_id,
+                        item_id: active.item_id.clone(),
+                        source_id,
+                        bitrate_cap,
+                        start_time_ticks: Some(position_ticks),
+                        burn_in_subtitles,
+                        subtitle_stream_index: active.burn_in_subtitle_stream_index,
+                        active_relay_url: active_relay_url.map(str::to_owned),
+                    },
+                )
+            });
+        if result.is_ok() {
+            let previous_persisted_cap = self
+                .quality_change_load
+                .as_ref()
+                .map(|load| load.previous_persisted_cap)
+                .unwrap_or_else(|| {
+                    nonzero_cap(Some(
+                        self.settings.settings().playback.max_streaming_bitrate,
+                    ))
+                });
+            self.quality_change.prepare(PendingQualityChange {
+                request_id,
+                playback_generation: active.start_request_id,
+                item_id: active.item_id.clone(),
+                bitrate_cap,
+                position_ticks,
+                was_paused,
+                rollback,
+            });
+            self.quality_change_load = Some(QualityChangeLoad {
+                request_id,
+                playback_generation: active.start_request_id,
+                item_id: active.item_id,
+                bitrate_cap,
+                previous_persisted_cap,
+                position_ticks,
+                was_paused,
+                rollback,
+                queued: false,
+            });
+            self.quality_change_feedback = Some(match (rollback, bitrate_cap) {
+                (true, _) => "Restoring the previous quality…".into(),
+                (false, None) => "Preparing original quality…".into(),
+                (false, Some(_)) => "Preparing the requested quality…".into(),
+            });
+            true
+        } else {
+            self.quality_change_feedback = Some("Could not queue the quality change.".into());
+            false
+        }
+    }
+
     fn queue_burn_in_subtitle_replacement(
         &mut self,
         active: ActivePlayback,
@@ -3624,6 +3842,48 @@ impl KattriApp {
         }
     }
 
+    /// Staleness gate for a quality-change result: request, playback generation,
+    /// selected item and live player must all still agree.
+    fn burn_in_replacement_matches_for_quality(
+        &self,
+        request_id: u64,
+        playback_generation: u64,
+        item_id: &str,
+    ) -> bool {
+        self.quality_change
+            .pending_matches(request_id, playback_generation, item_id)
+            && self.playback_start_request_id == playback_generation
+            && self.browse.details.selected_item_id.as_deref() == Some(item_id)
+            && self.active_playback.as_ref().is_some_and(|active| {
+                active.item_id == item_id && active.start_request_id == playback_generation
+            })
+    }
+
+    /// Quality failures may arrive after the pending handoff was consumed by a
+    /// prepared replacement. Match either the pending machine or a queued load.
+    fn quality_change_failure_matches(
+        &self,
+        request_id: u64,
+        playback_generation: u64,
+        item_id: &str,
+    ) -> bool {
+        let context_matches = self.playback_start_request_id == playback_generation
+            && self.browse.details.selected_item_id.as_deref() == Some(item_id)
+            && self.active_playback.as_ref().is_some_and(|active| {
+                active.item_id == item_id && active.start_request_id == playback_generation
+            });
+        if !context_matches {
+            return false;
+        }
+        self.quality_change
+            .pending_matches(request_id, playback_generation, item_id)
+            || self.quality_change_load.as_ref().is_some_and(|load| {
+                load.request_id == request_id
+                    && load.playback_generation == playback_generation
+                    && load.item_id == item_id
+            })
+    }
+
     fn burn_in_replacement_matches(
         &self,
         request_id: u64,
@@ -3655,6 +3915,41 @@ impl KattriApp {
     pub fn on_playback_stopped(&mut self) {
         self.active_subtitle_title = None;
         self.refresh_effective_subtitles();
+    }
+
+    #[cfg(debug_assertions)]
+    #[doc(hidden)]
+    pub fn setup_subtitle_handoff_test(&mut self) {
+        self.playback_start_request_id = 52;
+        self.browse.details.selected_item_id = Some("movie".into());
+        self.active_playback = Some(ActivePlayback {
+            item_id: "movie".into(),
+            options_request_id: 41,
+            start_request_id: 52,
+            selection: PlaybackSelection {
+                source_index: 0,
+                method: PlaybackMethod::Transcode,
+            },
+            burn_in_subtitle_stream_index: Some(2),
+        });
+        self.burn_in_subtitle_replacement_load = Some(BurnInSubtitleReplacementLoad {
+            playback_generation: 52,
+            item_id: "movie".into(),
+            previous_subtitle_stream_index: Some(2),
+            subtitle_stream_index: Some(4),
+            position_ticks: 0,
+            was_paused: true,
+            rollback: false,
+            queued: true,
+        });
+    }
+
+    #[cfg(debug_assertions)]
+    #[doc(hidden)]
+    pub fn subtitle_handoff_test_selection(&self) -> Option<i32> {
+        self.active_playback
+            .as_ref()
+            .and_then(|active| active.burn_in_subtitle_stream_index)
     }
 
     /// Mark the old file's end as the intentional handoff between two relay URLs for one item.
@@ -3689,7 +3984,7 @@ impl KattriApp {
         command_submission_failed: bool,
     ) -> BurnInReplacementEnd {
         if generation.is_some_and(|generation| generation != self.playback_start_request_id) {
-            return BurnInReplacementEnd::None;
+            return BurnInReplacementEnd::Suppress;
         }
         let replacement_matches = generation.is_some_and(|generation| {
             self.burn_in_subtitle_replacement_load
@@ -3754,6 +4049,36 @@ impl KattriApp {
             self.burn_in_subtitle_replacement_load = None;
             self.burn_in_replace.clear_pending();
         }
+        let quality_replacement_matches = generation.is_some_and(|generation| {
+            self.quality_change_load
+                .as_ref()
+                .is_some_and(|load| load.queued && load.playback_generation == generation)
+        });
+        if quality_replacement_matches {
+            if command_submission_failed && was_loaded {
+                if let Some(load) = self.quality_change_load.take() {
+                    self.clear_quality_change_after_old_stream_destroyed(
+                        load,
+                        "Could not open the requested quality; the previous stream stopped.".into(),
+                    );
+                }
+                return BurnInReplacementEnd::Suppress;
+            }
+            if was_loaded {
+                // Old relay ended while the quality replacement is queued. FileLoaded
+                // commits the persisted cap only when the replacement actually loads.
+                self.on_playback_stopped();
+                return BurnInReplacementEnd::Suppress;
+            }
+            if let Some(load) = self.quality_change_load.take() {
+                self.on_playback_stopped();
+                self.clear_quality_change_after_old_stream_destroyed(
+                    load,
+                    "Could not open the requested quality; the previous stream stopped.".into(),
+                );
+                return BurnInReplacementEnd::Suppress;
+            }
+        }
         if let Some(generation) = generation {
             if self
                 .burn_in_replace
@@ -3772,9 +4097,106 @@ impl KattriApp {
                 self.burn_in_subtitle_replacement_load = None;
                 self.pending_playback = None;
             }
+            if self
+                .quality_change_load
+                .as_ref()
+                .is_some_and(|load| load.playback_generation == generation && !load.queued)
+                && let Some(load) = self.quality_change_load.take()
+            {
+                self.restore_quality_change_persisted_cap(load.previous_persisted_cap);
+                self.quality_change.clear_pending();
+                self.quality_change_feedback = Some(
+                    "Could not open the requested quality; the previous stream stopped.".into(),
+                );
+                self.pending_playback = None;
+            }
         }
         self.on_playback_stopped();
         BurnInReplacementEnd::None
+    }
+
+    fn persist_playback_bitrate_cap(&mut self, bitrate_cap: Option<u64>) {
+        let before = self.settings.settings().clone();
+        self.settings.settings_mut().playback.max_streaming_bitrate = bitrate_cap.unwrap_or(0);
+        self.settings.save_if_changed(&before);
+        self.playback_overrides.max_streaming_bitrate = Some(bitrate_cap.unwrap_or(0));
+    }
+
+    fn restore_quality_change_persisted_cap(&mut self, previous_persisted_cap: Option<u64>) {
+        self.persist_playback_bitrate_cap(previous_persisted_cap);
+    }
+
+    fn commit_quality_change_load(&mut self, generation: u64) -> bool {
+        let Some(load) = self.quality_change_load.as_ref() else {
+            return false;
+        };
+        if !(load.queued
+            && load.playback_generation == generation
+            && self.playback_start_request_id == generation
+            && self.active_playback.as_ref().is_some_and(|active| {
+                active.item_id == load.item_id && active.start_request_id == generation
+            }))
+        {
+            return false;
+        }
+        let Some(load) = self.quality_change_load.take() else {
+            return false;
+        };
+        self.persist_playback_bitrate_cap(load.bitrate_cap);
+        self.quality_change_feedback = None;
+        true
+    }
+
+    fn clear_quality_change_after_old_stream_destroyed(
+        &mut self,
+        load: QualityChangeLoad,
+        feedback: String,
+    ) {
+        self.restore_quality_change_persisted_cap(load.previous_persisted_cap);
+        if !load.was_paused {
+            self.queue_player_intent(LocalAction::Play, false);
+        }
+        self.quality_change.clear_pending();
+        self.quality_change_feedback = Some(feedback);
+    }
+
+    /// Mark a prepared quality relay as opened by the host. Kept separate from
+    /// `playback_start_opening` so the active item and report session survive.
+    pub fn playback_quality_opening(&mut self, generation: u64) {
+        if self.playback_start_request_id != generation {
+            return;
+        }
+        if let Some(load) = self.quality_change_load.as_mut()
+            && load.playback_generation == generation
+        {
+            load.queued = true;
+        }
+    }
+
+    /// A failed quality relay load leaves the prior relay selected. The host
+    /// restores the pause state; no error is claimed as success.
+    pub fn playback_quality_failed(&mut self, generation: u64) {
+        if self.playback_start_request_id != generation {
+            return;
+        }
+        let Some(load) = self.quality_change_load.take() else {
+            return;
+        };
+        if load.queued {
+            self.clear_quality_change_after_old_stream_destroyed(
+                load,
+                "Could not open the requested quality; the previous stream stopped.".into(),
+            );
+        } else {
+            self.restore_quality_change_persisted_cap(load.previous_persisted_cap);
+            if !load.was_paused {
+                self.queue_player_intent(LocalAction::Play, false);
+            }
+            self.quality_change.clear_pending();
+            self.quality_change_feedback = Some(
+                "Could not open the requested quality; the current stream is unchanged.".into(),
+            );
+        }
     }
 
     /// A synchronous load failure leaves the prior relay selected. A rollback load failure is
@@ -8532,21 +8954,32 @@ impl KattriApp {
         if self.episode_thumbnails.len() > MAX_EPISODE_THUMBNAILS {
             self.episode_thumbnails.clear();
         }
-        let wanted: Vec<(String, String)> = self
+        let mut wanted: Vec<_> = self
             .series
             .episodes
             .iter()
+            .chain(&self.season_siblings)
             .filter(|episode| !self.episode_thumbnails.contains_key(&episode.id))
             .filter_map(|episode| {
                 episode
                     .image_tags
                     .as_ref()
                     .and_then(|tags| tags.get("Primary").cloned().flatten())
-                    .map(|tag| (episode.id.clone(), tag))
+                    .map(|tag| (episode.id.clone(), tag, None))
             })
             .take(MAX_EPISODE_THUMBNAILS)
             .collect();
         self.episode_thumbnail_pending.clear();
+        if let Some(item) = self.browse.details.selected_details.as_ref() {
+            for (index, chapter) in item.chapters.iter().flatten().take(64).enumerate() {
+                let key = format!("{}:chapter:{index}", item.id);
+                if let Some(tag) = chapter.image_tag.as_ref()
+                    && !self.episode_thumbnails.contains_key(&key)
+                {
+                    wanted.push((item.id.clone(), tag.clone(), Some(index)));
+                }
+            }
+        }
         self.episode_thumbnail_queue = wanted.into();
         self.pump_episode_thumbnails();
     }
@@ -8555,21 +8988,32 @@ impl KattriApp {
     /// completion event and pump again.
     fn pump_episode_thumbnails(&mut self) {
         while self.episode_thumbnail_pending.len() < MAX_PENDING_EPISODE_THUMBNAILS {
-            let Some((episode_id, tag)) = self.episode_thumbnail_queue.front().cloned() else {
+            let Some((episode_id, tag, chapter_index)) =
+                self.episode_thumbnail_queue.front().cloned()
+            else {
                 break;
             };
             let request_id = self.allocate_request_id();
             let sent = self.worker.as_ref().is_some_and(|worker| {
-                worker
-                    .get_primary_artwork(request_id, episode_id.clone(), Some(tag))
-                    .is_ok()
+                match chapter_index {
+                    Some(index) => {
+                        worker.get_chapter_artwork(request_id, episode_id.clone(), index, tag)
+                    }
+                    None => worker.get_primary_artwork(request_id, episode_id.clone(), Some(tag)),
+                }
+                .is_ok()
             });
             if !sent {
                 return;
             }
             self.episode_thumbnail_queue.pop_front();
-            self.episode_thumbnail_pending
-                .insert(request_id, episode_id);
+            self.episode_thumbnail_pending.insert(
+                request_id,
+                chapter_index.map_or_else(
+                    || episode_id.clone(),
+                    |index| format!("{episode_id}:chapter:{index}"),
+                ),
+            );
         }
     }
 
@@ -8888,6 +9332,7 @@ impl KattriApp {
     /// Starts a download of `item_id` from the connected server. The title stays in memory for
     /// the page; the worker does not receive it.
     pub fn start_download(&mut self, item_id: &str, title: &str) {
+        self.downloads.clear_error();
         if !self.ensure_downloads_open() {
             return;
         }
@@ -9134,6 +9579,7 @@ impl KattriApp {
 
     /// Sends a pause or resume the user chose on the Downloads page.
     pub fn download_intent(&mut self, intent: &DownloadIntent) {
+        self.downloads.clear_error();
         let sent = self
             .worker
             .as_ref()
@@ -10574,6 +11020,10 @@ impl KattriApp {
             active.burn_in_subtitle_stream_index = replacement.subtitle_stream_index;
             self.burn_in_subtitle_feedback = None;
         }
+
+        // Commit a quality replacement only on actual mpv FileLoaded for the queued
+        // replacement generation. Prepared/accepted load is not enough.
+        self.commit_quality_change_load(generation);
     }
 
     /// Retry an asynchronous open failure only for the still-current request.
@@ -10749,7 +11199,7 @@ impl KattriApp {
 
     /// Restore the kept previous build. Runs only when the user asks for it, never on its own.
     pub fn rollback_update(&mut self) {
-        let UpdateStatus::Applied { version, store_dir } = self.update.status.clone() else {
+        let UpdateStatus::Staged { version, store_dir } = self.update.status.clone() else {
             return;
         };
         let Some(worker) = self.worker.as_ref() else {
@@ -11666,6 +12116,7 @@ impl KattriApp {
                         self.load_selected_album_tracks();
                     }
                     self.request_season_siblings();
+                    self.request_episode_thumbnails();
                     self.request_item_extras();
                     self.request_track_lyrics();
                     if self.music_queue_auto_play_item_id.as_deref()
@@ -11943,6 +12394,7 @@ impl KattriApp {
                                 crate::parental::item_record_is_shown(ceiling, episode)
                             })
                             .collect();
+                        self.request_episode_thumbnails();
                     }
                 }
                 WorkerEvent::RecordingsLoaded { request_id, result } => {
@@ -13006,6 +13458,75 @@ impl KattriApp {
                     }
                 }
                 WorkerEvent::PlaybackSubtitleReplacementFailed { .. } => {}
+                WorkerEvent::PlaybackQualityPrepared {
+                    request_id,
+                    playback_generation,
+                    item_id,
+                    mut playback,
+                } if self.burn_in_replacement_matches_for_quality(
+                    request_id,
+                    playback_generation,
+                    &item_id,
+                ) =>
+                {
+                    let Some(pending) = self.quality_change.take_pending() else {
+                        self.quality_change.clear_pending();
+                        drop(playback);
+                        continue;
+                    };
+                    let Some(load) = self.quality_change_load.as_mut() else {
+                        drop(playback);
+                        continue;
+                    };
+                    load.queued = true;
+                    playback.set_resume_position_ticks(Some(pending.position_ticks));
+                    playback.set_preserve_paused(Some(pending.was_paused));
+                    // The applied cap is committed only when mpv reports FileLoaded for
+                    // this queued replacement generation. Prepared/accepted load is not
+                    // evidence the new stream is actually playing.
+                    self.quality_change_feedback = Some(match pending.bitrate_cap {
+                        None => "Opening original quality…".into(),
+                        Some(_) => "Opening the requested quality…".into(),
+                    });
+                    self.hand_over_playback(item_id, playback);
+                }
+                WorkerEvent::PlaybackQualityPrepared { playback, .. } => {
+                    drop(playback);
+                }
+                WorkerEvent::PlaybackQualityFailed {
+                    request_id,
+                    playback_generation,
+                    item_id,
+                    message,
+                } if self.quality_change_failure_matches(
+                    request_id,
+                    playback_generation,
+                    &item_id,
+                ) =>
+                {
+                    // Negotiation/preparation failed. If the old relay was already handed
+                    // over to the replacement, it may no longer be playing; be truthful.
+                    self.quality_change.clear_pending();
+                    if let Some(load) = self.quality_change_load.take() {
+                        self.restore_quality_change_persisted_cap(load.previous_persisted_cap);
+                        if !load.was_paused {
+                            self.queue_player_intent(LocalAction::Play, false);
+                        }
+                        if !load.rollback {
+                            let feedback = if load.queued {
+                                "Could not open the requested quality; the previous stream stopped."
+                                    .to_owned()
+                            } else {
+                                message.unwrap_or_else(|| {
+                                    "Could not change quality; the current stream is unchanged."
+                                        .to_owned()
+                                })
+                            };
+                            self.quality_change_feedback = Some(feedback);
+                        }
+                    }
+                }
+                WorkerEvent::PlaybackQualityFailed { .. } => {}
                 WorkerEvent::PlaybackPrepareFailed {
                     request_id,
                     message,
@@ -13876,6 +14397,11 @@ fn playback_overrides_from_settings(
         max_streaming_bitrate: Some(settings.playback.max_streaming_bitrate),
         force_transcode: settings.video.transcode.always_force,
     }
+}
+
+/// Normalize a stored bitrate: zero means "Original" (no cap).
+fn nonzero_cap(bits_per_second: Option<u64>) -> Option<u64> {
+    bits_per_second.filter(|value| *value > 0)
 }
 
 impl KattriApp {
@@ -20475,6 +21001,48 @@ mod burn_in_subtitle_replacement_tests {
     }
 
     #[test]
+    fn replacement_handoff_end_before_loaded_is_frame_boundary_independent() {
+        for batched in [false, true] {
+            let mut app = active_transcode_app(true);
+            app.active_subtitle_title = Some(ActiveSubtitleTitle {
+                item_id: "movie".into(),
+                series_id: None,
+            });
+            queue_replacement_load(&mut app, false, true);
+            let mut events = std::collections::VecDeque::new();
+            events.push_back(false);
+            if batched {
+                events.push_back(true);
+            }
+            let mut suppressed = 0;
+            for frame in 0..2 {
+                if !batched && frame == 1 {
+                    events.push_back(true);
+                }
+                while let Some(loaded) = events.pop_front() {
+                    if loaded {
+                        app.playback_loaded(52);
+                    } else if app.on_playback_end(Some(52), true, false, false)
+                        == BurnInReplacementEnd::Suppress
+                    {
+                        suppressed += 1;
+                    }
+                }
+            }
+            assert_eq!(suppressed, 1);
+            assert!(app.active_subtitle_title.is_some());
+            assert_eq!(
+                app.active_playback
+                    .as_ref()
+                    .unwrap()
+                    .burn_in_subtitle_stream_index,
+                Some(4)
+            );
+            assert!(app.burn_in_subtitle_replacement_load.is_none());
+        }
+    }
+
+    #[test]
     fn failed_replacement_open_queues_one_rollback_with_position_and_pause() {
         let mut app = active_transcode_app(true);
         queue_replacement_load(&mut app, false, true);
@@ -20663,7 +21231,7 @@ mod burn_in_subtitle_replacement_tests {
 
         assert_eq!(
             app.on_playback_end(Some(52), false, true, false),
-            BurnInReplacementEnd::None
+            BurnInReplacementEnd::Suppress
         );
         assert_eq!(
             app.active_subtitle_title
@@ -20678,6 +21246,443 @@ mod burn_in_subtitle_replacement_tests {
                 .take_commands_for_test()
                 .is_empty()
         );
+    }
+}
+
+#[cfg(test)]
+mod quality_change_tests {
+    use super::*;
+    use crate::worker::{ApiWorker, WorkerEvent};
+    use kattri_client_core::playback_plan::{PlaybackMethod, PlaybackSelection};
+
+    /// Minimal active-server-video app with a controllable event channel.
+    fn quality_app(paused: bool) -> (KattriApp, tokio::sync::mpsc::Sender<WorkerEvent>) {
+        let (worker, sender) = ApiWorker::with_event_sender_for_test();
+        let mut app = KattriApp::new(egui::Context::default());
+        app.worker = Some(worker);
+        app.browse.details.selected_item_id = Some("movie".into());
+        app.playback_request_id = 41;
+        app.playback_start_request_id = 52;
+        app.media_playing = true;
+        app.playback_info = Some(
+            serde_json::from_value(serde_json::json!({
+                "MediaSources": [{
+                    "Id": "source-id",
+                    "Container": "mkv",
+                    "Bitrate": 50_000_000,
+                    "SupportsDirectPlay": true,
+                    "SupportsTranscoding": true,
+                    "TranscodingUrl": "/encoded",
+                    "MediaStreams": [
+                        {"Type": "Video", "Codec": "h264", "BitDepth": 8, "VideoRangeType": "SDR"},
+                        {"Type": "Audio", "Codec": "aac", "IsDefault": true, "Index": 1}
+                    ]
+                }]
+            }))
+            .expect("playback info fixture"),
+        );
+        app.active_playback = Some(ActivePlayback {
+            item_id: "movie".into(),
+            options_request_id: 41,
+            start_request_id: 52,
+            selection: PlaybackSelection {
+                source_index: 0,
+                method: PlaybackMethod::Transcode,
+            },
+            burn_in_subtitle_stream_index: None,
+        });
+        app.observe_active_player_position(Some("movie"), Some(82.25), Some(paused), Some(1.0));
+        app.playback_overrides.max_streaming_bitrate = Some(0);
+        app.settings.settings_mut().playback.max_streaming_bitrate = 0;
+        (app, sender)
+    }
+
+    #[test]
+    fn quality_change_captures_position_and_pause_before_handoff() {
+        let (mut app, _) = quality_app(false);
+        let result = app.select_quality(Some(20_000_000), None);
+        assert!(
+            result.is_some(),
+            "handoff accepted: feedback={:?} active={:?} pending={} load={} cap={:?} pos={:?}",
+            app.quality_change_feedback,
+            app.active_playback
+                .as_ref()
+                .map(|a| (&a.item_id, a.start_request_id)),
+            app.quality_change.is_pending(),
+            app.quality_change_load.is_some(),
+            app.playback_overrides.max_streaming_bitrate,
+            app.active_player_position_for("movie"),
+        );
+        let was_paused = result.expect("handoff accepted");
+        assert!(!was_paused, "playing item must be held during the handoff");
+        let pending = app.quality_change.pending().expect("pending change");
+        assert_eq!(pending.bitrate_cap, Some(20_000_000));
+        assert!(pending.position_ticks > 0, "position must be snapshotted");
+        assert!(!pending.was_paused);
+        let load = app.quality_change_load.as_ref().expect("load");
+        assert_eq!(load.position_ticks, pending.position_ticks);
+        assert_eq!(load.bitrate_cap, Some(20_000_000));
+
+        let commands = app
+            .worker
+            .as_ref()
+            .expect("test worker")
+            .take_commands_for_test();
+        assert!(
+            commands.iter().any(|command| matches!(
+                command,
+                crate::worker::WorkerCommand::ChangeQuality { .. }
+            )),
+            "a fresh negotiation must be queued"
+        );
+    }
+
+    #[test]
+    fn quality_change_is_refused_while_another_handoff_is_pending() {
+        let (mut app, _) = quality_app(true);
+        assert!(app.select_quality(Some(20_000_000), None).is_some());
+        assert!(
+            app.select_quality(Some(40_000_000), None).is_none(),
+            "a second change must not displace the first attempt"
+        );
+        let pending = app.quality_change.pending().expect("pending change");
+        assert_eq!(pending.bitrate_cap, Some(20_000_000));
+    }
+
+    #[test]
+    fn a_stale_quality_result_does_not_apply() {
+        let (mut app, sender) = quality_app(true);
+        app.select_quality(Some(20_000_000), None)
+            .expect("handoff accepted");
+        let request_id = app.quality_change.pending().expect("pending").request_id;
+        // A failure under an abandoned generation must be ignored.
+        sender
+            .try_send(WorkerEvent::PlaybackQualityFailed {
+                request_id,
+                playback_generation: 999,
+                item_id: "movie".into(),
+                message: None,
+            })
+            .expect("queue stale failure");
+        app.receive_worker_events(&egui::Context::default());
+        assert!(
+            app.quality_change.pending().is_some(),
+            "stale result must not take the pending change"
+        );
+    }
+
+    #[test]
+    fn a_quality_negotiation_failure_keeps_the_prior_cap_and_stream() {
+        let (mut app, sender) = quality_app(false);
+        app.select_quality(Some(20_000_000), None)
+            .expect("handoff accepted");
+        let request_id = app.quality_change.pending().expect("pending").request_id;
+        sender
+            .try_send(WorkerEvent::PlaybackQualityFailed {
+                request_id,
+                playback_generation: 52,
+                item_id: "movie".into(),
+                message: None,
+            })
+            .expect("queue failure");
+        app.receive_worker_events(&egui::Context::default());
+        assert!(!app.quality_change.is_pending());
+        assert!(app.quality_change_load.is_none());
+        assert_eq!(app.quality_cap_bps(), None, "prior cap unchanged");
+        assert!(
+            app.quality_change_feedback.is_some(),
+            "a failure must be reported, never a bogus success"
+        );
+    }
+
+    #[test]
+    fn quality_same_source_known_direct_play_noop_returns_local_feedback() {
+        let (mut app, _) = quality_app(false);
+        app.playback_info = Some(
+            serde_json::from_value(serde_json::json!({
+                "MediaSources": [{
+                    "Id": "source-id",
+                    "Container": "mkv",
+                    "Bitrate": 20_000_000,
+                    "SupportsDirectPlay": true,
+                    "SupportsTranscoding": true,
+                    "TranscodingUrl": "/encoded",
+                    "MediaStreams": [
+                        {"Type": "Video", "Codec": "h264", "BitDepth": 8, "VideoRangeType": "SDR"},
+                        {"Type": "Audio", "Codec": "aac", "IsDefault": true, "Index": 1}
+                    ]
+                }]
+            }))
+            .expect("playback info fixture"),
+        );
+        app.active_playback = Some(ActivePlayback {
+            item_id: "movie".into(),
+            options_request_id: 41,
+            start_request_id: 52,
+            selection: PlaybackSelection {
+                source_index: 0,
+                method: PlaybackMethod::DirectPlay,
+            },
+            burn_in_subtitle_stream_index: None,
+        });
+        app.playback_overrides.max_streaming_bitrate = Some(0);
+        app.settings.settings_mut().playback.max_streaming_bitrate = 0;
+
+        let result = app.select_quality(Some(20_000_000), Some("http://127.0.0.1/relay"));
+        assert_eq!(
+            result, None,
+            "known direct-play no-op must not start handoff"
+        );
+        assert!(
+            !app.quality_change.is_pending(),
+            "no worker quality change should be queued"
+        );
+        assert!(
+            app.quality_change_load.is_none(),
+            "no quality replacement load should be tracked"
+        );
+        assert_eq!(
+            app.playback_overrides.max_streaming_bitrate,
+            Some(0),
+            "runtime cap must not persist without confidence/need"
+        );
+        assert_eq!(
+            app.settings.settings().playback.max_streaming_bitrate,
+            0,
+            "persisted cap must not change on local no-op"
+        );
+        assert_eq!(
+            app.quality_change_feedback.as_deref(),
+            Some("Already playing this source at direct quality; no quality change needed.")
+        );
+    }
+
+    fn prepared_quality_event(
+        request_id: u64,
+        playback_generation: u64,
+        item_id: &str,
+    ) -> WorkerEvent {
+        WorkerEvent::PlaybackQualityPrepared {
+            request_id,
+            playback_generation,
+            item_id: item_id.into(),
+            playback: Box::new(crate::worker::PreparedPlayback::for_test(
+                item_id,
+                true,
+                Some(822_500_000),
+                Some(false),
+            )),
+        }
+    }
+
+    #[test]
+    fn prepared_quality_does_not_persist_cap_before_file_loaded() {
+        let (mut app, sender) = quality_app(false);
+        app.select_quality(Some(20_000_000), None)
+            .expect("handoff accepted");
+        let request_id = app.quality_change.pending().expect("pending").request_id;
+        let before = app.settings.settings().playback.max_streaming_bitrate;
+
+        sender
+            .try_send(prepared_quality_event(request_id, 52, "movie"))
+            .expect("queue prepared quality");
+        app.receive_worker_events(&egui::Context::default());
+
+        assert_eq!(
+            app.settings.settings().playback.max_streaming_bitrate,
+            before,
+            "accepted/prepared load must not persist the replacement cap"
+        );
+        let load = app
+            .quality_change_load
+            .as_ref()
+            .expect("queued load remains");
+        assert!(load.queued, "prepared replacement should be queued");
+        assert_eq!(load.bitrate_cap, Some(20_000_000));
+    }
+
+    #[test]
+    fn queued_quality_failure_preserves_previous_cap_and_is_truthful() {
+        let (mut app, sender) = quality_app(false);
+        app.select_quality(Some(20_000_000), None)
+            .expect("handoff accepted");
+        let request_id = app.quality_change.pending().expect("pending").request_id;
+        sender
+            .try_send(prepared_quality_event(request_id, 52, "movie"))
+            .expect("queue prepared quality");
+        app.receive_worker_events(&egui::Context::default());
+        assert!(
+            app.quality_change_load
+                .as_ref()
+                .is_some_and(|load| load.queued),
+            "setup: replacement must be queued"
+        );
+
+        sender
+            .try_send(WorkerEvent::PlaybackQualityFailed {
+                request_id,
+                playback_generation: 52,
+                item_id: "movie".into(),
+                message: None,
+            })
+            .expect("queue queued failure");
+        app.receive_worker_events(&egui::Context::default());
+
+        assert_eq!(
+            app.settings.settings().playback.max_streaming_bitrate,
+            0,
+            "previous persisted cap must be restored after queued replacement failure"
+        );
+        assert!(app.quality_change_load.is_none());
+        let feedback = app.quality_change_feedback.as_deref().unwrap_or_default();
+        assert!(
+            feedback.contains("previous stream stopped"),
+            "destroyed old stream must not be reported as unchanged: {feedback}"
+        );
+        assert!(!feedback.contains("unchanged"));
+    }
+
+    #[test]
+    fn stale_queued_quality_failure_is_ignored() {
+        let (mut app, sender) = quality_app(false);
+        app.select_quality(Some(20_000_000), None)
+            .expect("handoff accepted");
+        let request_id = app.quality_change.pending().expect("pending").request_id;
+        sender
+            .try_send(prepared_quality_event(request_id, 52, "movie"))
+            .expect("queue prepared quality");
+        app.receive_worker_events(&egui::Context::default());
+        assert!(
+            app.quality_change_load
+                .as_ref()
+                .is_some_and(|load| load.queued),
+            "setup: replacement must be queued"
+        );
+
+        sender
+            .try_send(WorkerEvent::PlaybackQualityFailed {
+                request_id: request_id + 1,
+                playback_generation: 52,
+                item_id: "movie".into(),
+                message: None,
+            })
+            .expect("queue stale failure");
+        app.receive_worker_events(&egui::Context::default());
+
+        let load = app
+            .quality_change_load
+            .as_ref()
+            .expect("stale failure must not clear queued load");
+        assert_eq!(load.request_id, request_id);
+        assert!(load.queued);
+        assert_eq!(
+            app.settings.settings().playback.max_streaming_bitrate,
+            0,
+            "stale failure must not restore previous cap"
+        );
+    }
+
+    #[test]
+    fn queued_quality_host_load_failure_is_truthful() {
+        let (mut app, sender) = quality_app(false);
+        app.select_quality(Some(20_000_000), None)
+            .expect("handoff accepted");
+        let request_id = app.quality_change.pending().expect("pending").request_id;
+        sender
+            .try_send(prepared_quality_event(request_id, 52, "movie"))
+            .expect("queue prepared quality");
+        app.receive_worker_events(&egui::Context::default());
+
+        app.playback_quality_failed(52);
+
+        assert_eq!(app.settings.settings().playback.max_streaming_bitrate, 0);
+        assert!(app.quality_change_load.is_none());
+        let feedback = app.quality_change_feedback.as_deref().unwrap_or_default();
+        assert!(feedback.contains("previous stream stopped"), "{feedback}");
+        assert!(!feedback.contains("unchanged"));
+    }
+
+    #[test]
+    fn stale_prepared_quality_does_not_persist_cap() {
+        let (mut app, sender) = quality_app(false);
+        app.select_quality(Some(20_000_000), None)
+            .expect("handoff accepted");
+        let request_id = app.quality_change.pending().expect("pending").request_id;
+        let before = app.settings.settings().playback.max_streaming_bitrate;
+
+        sender
+            .try_send(WorkerEvent::PlaybackQualityPrepared {
+                request_id,
+                playback_generation: 999,
+                item_id: "movie".into(),
+                playback: Box::new(crate::worker::PreparedPlayback::for_test(
+                    "movie",
+                    true,
+                    Some(822_500_000),
+                    Some(false),
+                )),
+            })
+            .expect("queue stale prepared");
+        app.receive_worker_events(&egui::Context::default());
+
+        assert_eq!(
+            app.settings.settings().playback.max_streaming_bitrate,
+            before,
+            "stale prepared replacement must not persist cap"
+        );
+        // A stale prepared result must not be queued/applied to the active handoff.
+        let load = app
+            .quality_change_load
+            .as_ref()
+            .expect("active load remains");
+        assert!(
+            !load.queued,
+            "stale prepared replacement must not mark active load queued"
+        );
+        app.playback_loaded(999);
+        assert_eq!(
+            app.settings.settings().playback.max_streaming_bitrate,
+            before,
+            "stale FileLoaded must not persist cap"
+        );
+    }
+
+    #[test]
+    fn quality_cap_commits_once_on_correlated_file_loaded() {
+        let (mut app, sender) = quality_app(false);
+        app.select_quality(Some(20_000_000), None)
+            .expect("handoff accepted");
+        let request_id = app.quality_change.pending().expect("pending").request_id;
+        sender
+            .try_send(prepared_quality_event(request_id, 52, "movie"))
+            .expect("queue prepared quality");
+        app.receive_worker_events(&egui::Context::default());
+        assert_eq!(app.settings.settings().playback.max_streaming_bitrate, 0);
+
+        app.playback_loaded(52);
+        assert_eq!(
+            app.settings.settings().playback.max_streaming_bitrate,
+            20_000_000,
+            "correlated FileLoaded commits cap"
+        );
+        assert!(app.quality_change_load.is_none());
+
+        // Replaying the same lifecycle event must not re-persist/reopen.
+        let before = self_settings_snapshot(&app);
+        app.playback_loaded(52);
+        assert_eq!(
+            app.settings.settings().playback.max_streaming_bitrate,
+            20_000_000
+        );
+        assert_eq!(
+            self_settings_snapshot(&app),
+            before,
+            "commit must be exactly once"
+        );
+    }
+
+    fn self_settings_snapshot(app: &KattriApp) -> u64 {
+        app.settings.settings().playback.max_streaming_bitrate
     }
 }
 

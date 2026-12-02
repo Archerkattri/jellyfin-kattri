@@ -66,7 +66,7 @@ impl ApplyJob {
 /// What the worker reports after an apply or rollback.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum UpdateOutcome {
-    Applied { version: String },
+    Staged { version: String },
     Refused { version: String, reason: String },
     Failed { version: String, reason: String },
     RolledBack { version: String },
@@ -91,8 +91,8 @@ pub enum UpdateStatus {
         version: String,
         store_dir: PathBuf,
     },
-    /// The new build is committed in the update store and the previous build is kept.
-    Applied {
+    /// Verified bytes are committed to the update store, not the running executable.
+    Staged {
         version: String,
         store_dir: PathBuf,
     },
@@ -179,8 +179,8 @@ impl UpdateState {
 
     pub(crate) fn finish(&mut self, outcome: UpdateOutcome) {
         self.status = match outcome {
-            UpdateOutcome::Applied { version } => match &self.status {
-                UpdateStatus::Applying { store_dir, .. } => UpdateStatus::Applied {
+            UpdateOutcome::Staged { version } => match &self.status {
+                UpdateStatus::Applying { store_dir, .. } => UpdateStatus::Staged {
                     version,
                     store_dir: store_dir.clone(),
                 },
@@ -324,7 +324,7 @@ pub(crate) fn apply_blocking(job: &ApplyJob, probe: FreeSpaceProbe) -> UpdateOut
         return refused(error.to_string());
     }
     match apply_verified_reader(&mut store, &job.verified, job.platform, job.arch, payload) {
-        Ok(()) => UpdateOutcome::Applied {
+        Ok(()) => UpdateOutcome::Staged {
             version: version.clone(),
         },
         Err(error) if is_refusal(&error) => refused(error.to_string()),
@@ -692,7 +692,7 @@ mod tests {
         let outcome = apply_blocking(&job, ample);
         assert_eq!(
             outcome,
-            UpdateOutcome::Applied {
+            UpdateOutcome::Staged {
                 version: NEW_VERSION.to_owned()
             }
         );
@@ -732,7 +732,7 @@ mod tests {
         let first_job = prepare(&request(&first, &keys, &scratch, PlaybackState::Stopped)).unwrap();
         assert!(matches!(
             apply_blocking(&first_job, ample),
-            UpdateOutcome::Applied { .. }
+            UpdateOutcome::Staged { .. }
         ));
         assert!(matches!(
             rollback_blocking(&store_dir),
@@ -917,12 +917,12 @@ mod tests {
         };
         assert!(state.is_busy());
 
-        state.finish(UpdateOutcome::Applied {
+        state.finish(UpdateOutcome::Staged {
             version: NEW_VERSION.to_owned(),
         });
         assert_eq!(
             state.status,
-            UpdateStatus::Applied {
+            UpdateStatus::Staged {
                 version: NEW_VERSION.to_owned(),
                 store_dir: store_dir.clone(),
             }

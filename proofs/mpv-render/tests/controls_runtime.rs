@@ -98,6 +98,17 @@ fn playback_controls_change_observed_libmpv_state() {
         "position property did not approach the requested seek: {observed_position:?}"
     );
 
+    let subtitle_fixture = concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/tests/fixtures/control-switch.srt"
+    );
+    let add = session
+        .command(&["sub-add", subtitle_fixture, "auto"])
+        .expect("queue subtitle load");
+    wait_for_command(&session, add.get());
+    let inventory = read_inventory(&session);
+    measure_track_switches(&session, inventory);
+
     session
         .set_playback_speed(1.0)
         .expect("reset playback speed");
@@ -105,7 +116,86 @@ fn playback_controls_change_observed_libmpv_state() {
     session
         .stop_playback()
         .expect("stop command queues speed reset before stop");
+}
+
+fn read_inventory(session: &MpvSession) -> mpv_render_proof::TrackInventory {
+    let request_id = session
+        .request_track_inventory()
+        .expect("queue track inventory");
+    let deadline = Instant::now() + Duration::from_secs(5);
+    loop {
+        if let Some(event) = session.try_event()
+            && event.kind == EventKind::TrackInventoryReady
+            && event.request_id == request_id
+        {
+            break session
+                .take_track_inventory(request_id)
+                .expect("inventory reply")
+                .expect("valid current inventory");
+        }
+        assert!(Instant::now() < deadline, "track inventory did not arrive");
+        thread::sleep(Duration::from_millis(5));
+    }
+}
+
+fn measure_track_switches(session: &MpvSession, inventory: mpv_render_proof::TrackInventory) {
+    let audio = inventory
+        .audio_tracks()
+        .find(|track| {
+            inventory.audio_selection() != mpv_render_proof::TrackSelectionState::Track(track.id)
+        })
+        .or_else(|| inventory.audio_tracks().next())
+        .expect("fixture includes audio");
+    let start = Instant::now();
+    let command = session
+        .select_audio_track(
+            &inventory,
+            mpv_render_proof::TrackSelection::Track(audio.id),
+        )
+        .expect("queue audio selection");
+    let queued = start.elapsed();
+    wait_for_command(session, command.get());
     println!(
-        "control_smoke=passed;paused={observed_paused:?};speed={observed_speed:?};position={observed_position:?}"
+        "audio_track_queue={queued:?}; audio_track_reply={:?}",
+        start.elapsed()
     );
+
+    let selected_audio = audio.id;
+    let inventory = read_inventory(session);
+    assert_eq!(
+        inventory.audio_selection(),
+        mpv_render_proof::TrackSelectionState::Track(selected_audio)
+    );
+    let subtitle = inventory
+        .subtitle_tracks()
+        .next()
+        .expect("local subtitle loaded");
+    let start = Instant::now();
+    let command = session
+        .select_subtitle_track(
+            &inventory,
+            mpv_render_proof::TrackSelection::Track(subtitle.id),
+        )
+        .expect("queue subtitle selection");
+    wait_for_command(session, command.get());
+    assert_eq!(
+        read_inventory(session).subtitle_selection(),
+        mpv_render_proof::TrackSelectionState::Track(subtitle.id)
+    );
+    println!("subtitle_selected_and_read_back={:?}", start.elapsed());
+}
+
+fn wait_for_command(session: &MpvSession, request_id: u64) {
+    let deadline = Instant::now() + Duration::from_secs(5);
+    loop {
+        if let Some(event) = session.try_event()
+            && event.request_id == request_id
+        {
+            assert_eq!(event.kind, EventKind::CommandReply);
+            assert_eq!(event.error, 0);
+            return;
+        }
+        assert!(Instant::now() < deadline, "command did not complete");
+        thread::sleep(Duration::from_millis(5));
+    }
 }

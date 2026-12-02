@@ -2,7 +2,7 @@
 //! Windows atomic replace-existing call for installed-slot switches.
 //!
 //! Layout inside the store directory:
-//! - `installed.slot`: the build that runs now.
+//! - `installed.slot`: the store's committed build, not necessarily the running executable.
 //! - `previous.slot`: the build kept for rollback until the update is marked healthy.
 //! - `staging/staged.slot`: the verified bytes waiting for the switch. The staging folder is
 //!   created by [`FsInstallStore::open`].

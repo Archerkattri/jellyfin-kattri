@@ -117,6 +117,21 @@ pub enum DriverError {
     ClientBuild,
 }
 
+/// Test hook for a refused terminal checkpoint. Returning `true` makes the write fail as if
+/// the disk refused it. Production never sets the hook.
+pub trait TerminalCheckpointFault: Send + Sync {
+    fn checkpoint(&self) -> bool;
+}
+
+impl<F> TerminalCheckpointFault for F
+where
+    F: Fn() -> bool + Send + Sync,
+{
+    fn checkpoint(&self) -> bool {
+        self()
+    }
+}
+
 /// Tunables for the driver. Defaults are the production values; tests shorten the backoff.
 ///
 /// The HTTP client is private and built by [`DriverConfig::new`], so every download
@@ -132,6 +147,11 @@ pub struct DriverConfig {
     /// When set, the job snapshot is saved here after every durable advance and the
     /// record is removed on commit.
     pub snapshot_path: Option<PathBuf>,
+    /// Diagnostic hook: when set, called before each terminal snapshot write (commit and
+    /// fail). Returning `true` forces that write to fail as if the disk refused it.
+    /// Production leaves this `None`; tests use it to prove recovery is never cleared before
+    /// a durable result.
+    pub terminal_checkpoint_fault: Option<Arc<dyn TerminalCheckpointFault>>,
     /// When set, a fresh temp file is refused if the volume cannot hold the full body.
     pub disk_space: Option<Arc<dyn DiskSpace + Send + Sync>>,
     /// Manifest file the app writes for this download. The driver only deletes it, and
@@ -163,6 +183,7 @@ impl DriverConfig {
             snapshot_path: None,
             disk_space: None,
             manifest_path: None,
+            terminal_checkpoint_fault: None,
         })
     }
 }
@@ -580,24 +601,35 @@ impl Transfer {
     }
 
     /// Run one download call. Retries network failures up to `max_network_attempts`,
-    /// resuming from the durable offset each time. A `Failed` outcome removes the temp
-    /// file, the snapshot record and the manifest file (see [`remove_failed_record`]).
+    /// resuming from the durable offset each time. A failed job retains its terminal snapshot
+    /// until its owner records the failure; its temp file and manifest are removed afterward.
     pub async fn run(&mut self, cfg: &DriverConfig, auth: Option<&RequestAuth>) -> Outcome {
         let outcome = self.run_attempts(cfg, auth).await;
         // Only a job that reached `Failed` is cleaned up. A call rejected on a committed or
         // in-flight job leaves its state, and its bytes, untouched.
         if matches!(outcome, Outcome::Failed(_))
             && self.job.snapshot().state == DownloadState::Failed
-            && remove_failed_record(
-                &cfg.store,
-                self.temp_name.as_deref(),
-                cfg.snapshot_path.as_deref(),
-                cfg.manifest_path.as_deref(),
-            )
-            .is_ok()
         {
-            // Keep the name when cleanup failed, so a retry can still find the bytes.
-            self.temp_name = None;
+            if cfg.snapshot_path.is_some() {
+                let record =
+                    PersistedDownload::capture(self.job.snapshot(), self.temp_name.as_deref());
+                if self.save_terminal(cfg, &record) {
+                    let _ = remove_failed_record(
+                        &cfg.store,
+                        self.temp_name.as_deref(),
+                        None,
+                        cfg.manifest_path.as_deref(),
+                    );
+                }
+                // A failed failure-checkpoint leaves the previous record and bytes intact.
+            } else {
+                let _ = remove_failed_record(
+                    &cfg.store,
+                    self.temp_name.as_deref(),
+                    None,
+                    cfg.manifest_path.as_deref(),
+                );
+            }
         }
         outcome
     }
@@ -914,6 +946,23 @@ impl Transfer {
         self.finish_and_commit(cfg)
     }
 
+    /// Writes a terminal snapshot. A failed write keeps the previous record in place: the
+    /// caller must not clear recovery state it has not proven durable. Returns whether the
+    /// terminal result is durable (or no snapshot path is configured). A failed checkpoint
+    /// never clears the previous snapshot or the temp bytes.
+    fn save_terminal(&self, cfg: &DriverConfig, record: &PersistedDownload) -> bool {
+        if cfg
+            .terminal_checkpoint_fault
+            .as_deref()
+            .is_some_and(|fault| fault.checkpoint())
+        {
+            return false;
+        }
+        cfg.snapshot_path
+            .as_deref()
+            .is_none_or(|path| persist::save(path, record).is_ok())
+    }
+
     /// Verifying, then checksum, then Committed. A mismatch fails the job; the failure
     /// cleanup in [`Transfer::run`] then removes the bytes.
     fn finish_and_commit(&mut self, cfg: &DriverConfig) -> Step {
@@ -933,17 +982,21 @@ impl Transfer {
             }
             Err(VerifyError::Io(_)) => return Step::Done(self.fail(FailureReason::Storage)),
         }
-        match self.job.commit_verified() {
-            Ok(()) => {
-                // A stale record is harmless (it resumes from an offset whose file is gone
-                // or complete), so a failed removal does not fail a committed download.
-                if let Some(path) = cfg.snapshot_path.as_deref() {
-                    let _ = persist::clear(path);
-                }
-                Step::Done(Outcome::Committed)
-            }
-            Err(error) => Step::Done(self.fail(FailureReason::Model(error))),
+        let mut committed = self.job.clone();
+        if let Err(error) = committed.commit_verified() {
+            return Step::Done(self.fail(FailureReason::Model(error)));
         }
+        let mut terminal =
+            PersistedDownload::capture(committed.snapshot(), self.temp_name.as_deref());
+        terminal.verification = self.verification;
+        if !self.save_terminal(cfg, &terminal) {
+            // The job is Failed in memory, but neither the snapshot nor the job list knows
+            // that. Cleanup only removes bytes after a durable failure record; a restart
+            // will still see the last durable checkpoint and resume from it.
+            return Step::Done(self.fail(FailureReason::Storage));
+        }
+        self.job = committed;
+        Step::Done(Outcome::Committed)
     }
 
     /// Writes and syncs pending bytes in 256 KiB pieces. `all` also writes a short tail.

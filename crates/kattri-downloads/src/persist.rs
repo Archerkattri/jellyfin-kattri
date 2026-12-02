@@ -15,6 +15,16 @@
 //! Durability: the file contents are fsynced before the rename. On Unix the parent
 //! directory is fsynced after the rename. On Windows std offers no directory fsync, so
 //! the rename is atomic but is not synced to disk after it happens.
+//!
+//! Process crash vs power loss (M3-10 boundary): a process crash after a rename leaves the
+//! new record visible to the next process, because the OS page cache survives. A sudden
+//! power loss can lose a rename that Windows did not sync to its directory: the previous
+//! record may reappear. The next `DownloadManager::open` compares offsets and keeps the
+//! newer record, never one with a smaller durable offset. Bytes are fsynced before their
+//! offset is recorded, so a restored offset never points past bytes that reached disk.
+//! A terminal record (Committed or Failed) with a verification result is the recovery
+//! result; it is written before the job list and is never cleared before that result is
+//! durable. Tests inject a refused terminal write to prove the prior record survives.
 
 use kattri_client_core::downloads::{
     DownloadJob, DownloadSnapshot, DownloadState, DownloadTransitionError, Validators,
@@ -78,6 +88,8 @@ pub struct PersistedDownload {
     pub expected_total_length: Option<u64>,
     pub durable_offset: u64,
     pub temp_name: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub verification: Option<crate::verify::Verification>,
 }
 
 impl PersistedDownload {
@@ -91,6 +103,7 @@ impl PersistedDownload {
             expected_total_length: snapshot.expected_total_length,
             durable_offset: snapshot.durable_offset,
             temp_name: temp_name.map(str::to_owned),
+            verification: None,
         }
     }
 

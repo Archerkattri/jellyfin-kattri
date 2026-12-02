@@ -31,6 +31,7 @@ fn populated() -> Settings {
         sync_mode: SyncMode::DisplayAdrop,
         frame_drop: false,
         default_speed: 1.5,
+        seek_step_seconds: 20,
         cache_mb: 500,
         demuxer_backbuffer_mb: 100,
         demuxer_readahead_secs: 20,

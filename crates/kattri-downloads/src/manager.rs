@@ -15,6 +15,11 @@
 //!
 //! A transfer owns its job while it runs, so [`JobView::running`] is true and the other fields
 //! show what the transfer last returned. Live byte progress is not reported here.
+//!
+//! Recovery: a process crash keeps the OS page cache and the last atomic snapshot is visible;
+//! a power loss can lose a Windows directory rename. The next `open` keeps the newer record and
+//! ignores an older one. A terminal snapshot is never cleared before the job list proves the
+//! result; a list-save error is retrievable from [`Self::take_background_error`].
 
 use std::collections::BTreeMap;
 use std::fs::{self, File};
@@ -195,6 +200,13 @@ impl DownloadManager {
         {
             return Err(ManagerError::AlreadyTracked);
         }
+        if shared.jobs.contains_key(item_id) {
+            // Only a Failed job can be replaced. Its bytes were already removed by the
+            // driver, so the old terminal snapshot carries no recovery data. Clear it
+            // before saving the new list: a crash between the two leaves a Failed list
+            // entry with no stale snapshot to resurrect it on the next open.
+            crate::persist::clear(&snapshot_path(&self.dir, item_id))?;
+        }
         let entry = Entry {
             server_id: server_id.to_owned(),
             job: DownloadJob::new(),
@@ -314,7 +326,9 @@ impl DownloadManager {
     }
 
     /// Returns and clears the error from a transfer thread that could not be reported when it
-    /// happened, such as a failed job-list save after a transfer finished.
+    /// happened, such as a failed job-list save after a transfer finished. The caller must
+    /// drain this after every transfer so the error reaches the UI even when list polling
+    /// has stopped.
     pub fn take_background_error(&self) -> Option<ManagerError> {
         lock(&self.shared).background_error.take()
     }
@@ -392,6 +406,9 @@ fn run_transfer(
     if let Err(error) = save_list(&shared) {
         shared.background_error = Some(error);
     }
+    // The terminal snapshot is the crash-recovery result. Never clear it: the job list
+    // already carries the same terminal state, and removing the snapshot could destroy
+    // the only durable proof if the list write were later found incomplete.
 }
 
 /// Refuses a fresh temp file when the volume cannot hold the file (M3-09). Only the Windows
@@ -419,21 +436,41 @@ fn restore_snapshots(dir: &Path, jobs: &mut BTreeMap<String, Entry>) {
         let Ok(record) = crate::persist::load(&snapshot_path(dir, item_id)) else {
             continue;
         };
+        let verification = record.verification;
         let Ok((job, temp_name)) = record.into_job() else {
             continue;
         };
         let restored_state = job.snapshot().state;
         let restored_offset = job.snapshot().durable_offset;
-        if matches!(
+        if restored_state == DownloadState::Cancelled
+            || (restored_state == DownloadState::Committed && verification.is_none())
+        {
+            continue;
+        }
+        // A terminal snapshot from a crash before the list save is authoritative. Offset
+        // cannot identify attempts: a valid newer failure may legitimately have fewer
+        // durable bytes than an earlier terminal entry, so a terminal snapshot wins on
+        // state, not on offset. `start` clears the old snapshot before saving a new list,
+        // which prevents a stale terminal snapshot from outliving its attempt.
+        // A non-terminal snapshot may only advance the durable offset, never replace a
+        // terminal job.
+        let restoring_terminal = matches!(
             restored_state,
-            DownloadState::Committed | DownloadState::Failed | DownloadState::Cancelled
-        ) {
+            DownloadState::Committed | DownloadState::Failed
+        );
+        let entry_terminal = matches!(
+            entry.job.snapshot().state,
+            DownloadState::Committed | DownloadState::Failed
+        );
+        if !restoring_terminal
+            && (entry_terminal || restored_offset < entry.job.snapshot().durable_offset)
+        {
             continue;
         }
-        if restored_offset < entry.job.snapshot().durable_offset {
-            continue;
-        }
+        // A snapshot has no failure code. A crash before the list save cannot have added a
+        // new reason, so keep the list's reason when the snapshot replaces the job.
         entry.job = job;
+        entry.verification = verification;
         if temp_name.is_some() {
             entry.temp_name = temp_name;
         }
@@ -479,6 +516,17 @@ struct JobListEntry {
     record: PersistedDownload,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     verification: Option<Verification>,
+    /// Exact failure reason, stored as a code so a restart can show it again.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    failure_code: Option<String>,
+}
+
+impl JobListEntry {
+    fn failure(&self) -> Option<FailureReason> {
+        self.failure_code
+            .as_deref()
+            .and_then(crate::messages::failure_from_code)
+    }
 }
 
 enum Loaded {
@@ -527,6 +575,7 @@ fn parse_list(bytes: &[u8]) -> Option<BTreeMap<String, Entry>> {
         if !is_valid_id(&entry.item_id) || !is_valid_id(&entry.server_id) {
             return None;
         }
+        let failure = entry.failure();
         let (job, temp_name) = entry.record.into_job().ok()?;
         let restored = Entry {
             server_id: entry.server_id,
@@ -534,7 +583,7 @@ fn parse_list(bytes: &[u8]) -> Option<BTreeMap<String, Entry>> {
             temp_name,
             notice: None,
             verification: entry.verification,
-            failure: None,
+            failure,
             pause: None,
         };
         if jobs.insert(entry.item_id, restored).is_some() {
@@ -560,6 +609,7 @@ fn save_list(shared: &Shared) -> Result<(), ManagerError> {
                     entry.temp_name.as_deref(),
                 ),
                 verification: entry.verification,
+                failure_code: entry.failure.as_ref().map(crate::messages::failure_code),
             })
             .collect(),
     };
@@ -615,6 +665,293 @@ mod tests {
     }
 
     #[test]
+    fn failed_snapshot_recovers_after_interruption_before_list_save() {
+        use kattri_client_core::downloads::{DownloadSnapshot, Validators};
+
+        let dir = tempfile::tempdir().expect("tempdir");
+        let mut jobs = BTreeMap::new();
+        jobs.insert("item-1".to_owned(), entry());
+        save_list(&Shared {
+            list_path: dir.path().join(JOB_LIST_FILE),
+            jobs,
+            background_error: None,
+        })
+        .expect("queued list");
+        let snapshot = DownloadSnapshot {
+            state: DownloadState::Failed,
+            validators: Validators::default(),
+            expected_total_length: Some(3),
+            durable_offset: 3,
+        };
+        let record = PersistedDownload::capture(&snapshot, Some("0123456789abcdef.part"));
+        persist::save(&snapshot_path(dir.path(), "item-1"), &record).expect("terminal checkpoint");
+        let reopened = DownloadManager::open(dir.path()).expect("reopen");
+        assert_eq!(reopened.list()[0].state, DownloadState::Failed);
+        assert!(
+            reopened
+                .committed_artifact("item-1")
+                .expect("lookup")
+                .is_none()
+        );
+    }
+
+    #[test]
+    fn committed_snapshot_recovers_after_interruption_before_list_save() {
+        use kattri_client_core::downloads::{DownloadSnapshot, Validators};
+
+        let dir = tempfile::tempdir().expect("tempdir");
+        let name = "0123456789abcdef.part";
+        fs::create_dir_all(dir.path().join(TEMP_SUBDIR)).expect("temp dir");
+        fs::write(dir.path().join(TEMP_SUBDIR).join(name), b"abc").expect("bytes");
+        let mut jobs = BTreeMap::new();
+        jobs.insert("item-1".to_owned(), entry());
+        let shared = Shared {
+            list_path: dir.path().join(JOB_LIST_FILE),
+            jobs,
+            background_error: None,
+        };
+        save_list(&shared).expect("queued list");
+        let snapshot = DownloadSnapshot {
+            state: DownloadState::Committed,
+            validators: Validators::default(),
+            expected_total_length: Some(3),
+            durable_offset: 3,
+        };
+        let mut record = PersistedDownload::capture(&snapshot, Some(name));
+        record.verification = Some(Verification::Verified);
+        persist::save(&snapshot_path(dir.path(), "item-1"), &record).expect("terminal checkpoint");
+
+        let reopened = DownloadManager::open(dir.path()).expect("reopen");
+        let artifact = reopened
+            .committed_artifact("item-1")
+            .expect("lookup")
+            .expect("artifact");
+        assert_eq!(artifact.verification, Verification::Verified);
+        assert_eq!(fs::read(artifact.path).expect("bytes"), b"abc");
+        assert_eq!(reopened.list()[0].state, DownloadState::Committed);
+    }
+
+    #[test]
+    fn stale_snapshot_cannot_downgrade_committed_list_on_reopen() {
+        use kattri_client_core::downloads::{DownloadSnapshot, Validators};
+
+        // A stale snapshot from a superseded attempt must not replace the committed list,
+        // whether its offset is lower or exactly equal.
+        for stale_offset in [1, 3] {
+            let dir = tempfile::tempdir().expect("tempdir");
+            let snapshot = DownloadSnapshot {
+                state: DownloadState::Committed,
+                validators: Validators::default(),
+                expected_total_length: Some(3),
+                durable_offset: 3,
+            };
+            let mut committed = entry();
+            committed.job = DownloadJob::from_snapshot(snapshot).expect("job");
+            committed.temp_name = Some("0123456789abcdef.part".to_owned());
+            committed.verification = Some(Verification::Verified);
+            let mut jobs = BTreeMap::new();
+            jobs.insert("item-1".to_owned(), committed);
+            save_list(&Shared {
+                list_path: dir.path().join(JOB_LIST_FILE),
+                jobs,
+                background_error: None,
+            })
+            .expect("list");
+            let stale = PersistedDownload {
+                version: persist::FORMAT_VERSION,
+                state: PersistedState::Queued,
+                etag: None,
+                last_modified: None,
+                expected_total_length: Some(3),
+                durable_offset: stale_offset,
+                temp_name: Some("fedcba9876543210.part".to_owned()),
+                verification: None,
+            };
+            persist::save(&snapshot_path(dir.path(), "item-1"), &stale).expect("stale snapshot");
+            let reopened = DownloadManager::open(dir.path()).expect("reopen");
+            let view = &reopened.list()[0];
+            assert_eq!(view.state, DownloadState::Committed);
+            assert_eq!(view.durable_offset, 3);
+            assert_eq!(view.verification, Some(Verification::Verified));
+        }
+    }
+
+    #[test]
+    fn background_error_is_taken_once_and_not_repeated() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let manager = DownloadManager::open(dir.path()).expect("open");
+        let error = ManagerError::Io(io::Error::new(io::ErrorKind::PermissionDenied, "seeded"));
+        lock(&manager.shared).background_error = Some(error);
+        let first = manager.take_background_error();
+        assert!(first.is_some(), "first caller sees the late error");
+        assert!(
+            manager.take_background_error().is_none(),
+            "error is cleared once taken"
+        );
+    }
+
+    #[test]
+    fn failure_reason_survives_a_restart_of_the_job_list() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let mut jobs = BTreeMap::new();
+        let mut failed = entry();
+        failed.failure = Some(FailureReason::Http(503));
+        jobs.insert("item-1".to_owned(), failed);
+        save_list(&Shared {
+            list_path: dir.path().join(JOB_LIST_FILE),
+            jobs,
+            background_error: None,
+        })
+        .expect("list");
+
+        let list = fs::read_to_string(dir.path().join(JOB_LIST_FILE)).expect("list bytes");
+        assert!(
+            list.contains("http:503"),
+            "exact reason is stored as a code"
+        );
+        assert!(!list.contains("token"), "no credential text in the list");
+        let reopened = DownloadManager::open(dir.path()).expect("reopen");
+        assert_eq!(reopened.list()[0].failure, Some(FailureReason::Http(503)));
+    }
+
+    async fn start_auth_server() -> String {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        use tokio::net::TcpListener;
+
+        let listener = TcpListener::bind("127.0.0.1:0").await.expect("bind");
+        let base = format!("http://{}", listener.local_addr().expect("addr"));
+        tokio::spawn(async move {
+            while let Ok((mut socket, _)) = listener.accept().await {
+                let mut head = Vec::new();
+                let mut chunk = [0u8; 1024];
+                while let Ok(n) = socket.read(&mut chunk).await {
+                    if n == 0 {
+                        break;
+                    }
+                    head.extend_from_slice(&chunk[..n]);
+                    if head.windows(4).any(|w| w == b"\r\n\r\n") {
+                        break;
+                    }
+                }
+                let is_auth = head.starts_with(b"POST /Users/AuthenticateByName")
+                    || head.starts_with(b"GET /Users/AuthenticateByName");
+                if !is_auth {
+                    // Stall the transfer so the test observes the state saved by `start`.
+                    tokio::time::sleep(std::time::Duration::from_secs(30)).await;
+                    continue;
+                }
+                let body = r#"{"AccessToken":"test-token","User":{"Id":"u","Name":"tester"},"ServerId":"server-1"}"#;
+                let reply = format!(
+                    "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                    body.len()
+                );
+                let _ = socket.write_all(reply.as_bytes()).await;
+            }
+        });
+        base
+    }
+
+    async fn authorization_for(base: &str) -> jellyfin_api::SessionAuthorization {
+        let config = jellyfin_api::ClientConfig::new(
+            base,
+            "Kattri test",
+            "test device",
+            "device-id",
+            "test-version",
+        )
+        .expect("valid config");
+        let client = jellyfin_api::JellyfinClient::new(config).expect("loopback HTTP");
+        let session = client
+            .authenticate("tester", "test-password")
+            .await
+            .expect("sign in");
+        client.session_authorization(&session)
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn retry_clears_the_old_snapshot_before_writing_the_new_list() {
+        use kattri_client_core::downloads::{DownloadSnapshot, Validators};
+
+        let dir = tempfile::tempdir().expect("tempdir");
+        let snapshot = snapshot_path(dir.path(), "item-1");
+        let failed_snapshot = DownloadSnapshot {
+            state: DownloadState::Failed,
+            validators: Validators::default(),
+            expected_total_length: Some(3),
+            durable_offset: 3,
+        };
+        let record = PersistedDownload::capture(&failed_snapshot, Some("0123456789abcdef.part"));
+        persist::save(&snapshot, &record).expect("old failure snapshot");
+        let mut failed = entry();
+        failed.job = DownloadJob::from_snapshot(failed_snapshot).expect("failed job");
+        failed.temp_name = Some("0123456789abcdef.part".to_owned());
+        failed.failure = Some(FailureReason::ChecksumMismatch);
+        let mut jobs = BTreeMap::new();
+        jobs.insert("item-1".to_owned(), failed);
+        save_list(&Shared {
+            list_path: dir.path().join(JOB_LIST_FILE),
+            jobs,
+            background_error: None,
+        })
+        .expect("failed list");
+
+        let base = start_auth_server().await;
+        let auth = authorization_for(&base).await;
+        let manager = DownloadManager::open(dir.path()).expect("open");
+        manager
+            .start("server-1", &base, "item-1", &auth)
+            .expect("retry failed item");
+
+        // The new attempt's list is saved only after the stale terminal snapshot is gone.
+        // A crash at either point therefore cannot resurrect the old Failed state.
+        assert!(
+            !snapshot.exists(),
+            "stale terminal snapshot was cleared first"
+        );
+        let list = fs::read_to_string(dir.path().join(JOB_LIST_FILE)).expect("list");
+        assert!(list.contains("queued"), "list records the new attempt");
+    }
+
+    #[test]
+    fn terminal_failure_snapshot_wins_even_with_fewer_durable_bytes() {
+        use kattri_client_core::downloads::{DownloadSnapshot, Validators};
+
+        let dir = tempfile::tempdir().expect("tempdir");
+        let old = DownloadSnapshot {
+            state: DownloadState::Failed,
+            validators: Validators::default(),
+            expected_total_length: Some(100),
+            durable_offset: 80,
+        };
+        let mut entry_with_failure = entry();
+        entry_with_failure.job = DownloadJob::from_snapshot(old).expect("old failed job");
+        entry_with_failure.temp_name = Some("0123456789abcdef.part".to_owned());
+        entry_with_failure.failure = Some(FailureReason::ChecksumMismatch);
+        let mut jobs = BTreeMap::new();
+        jobs.insert("item-1".to_owned(), entry_with_failure);
+        save_list(&Shared {
+            list_path: dir.path().join(JOB_LIST_FILE),
+            jobs,
+            background_error: None,
+        })
+        .expect("old list");
+
+        let newer = DownloadSnapshot {
+            state: DownloadState::Failed,
+            validators: Validators::default(),
+            expected_total_length: Some(20),
+            durable_offset: 5,
+        };
+        let record = PersistedDownload::capture(&newer, Some("fedcba9876543210.part"));
+        persist::save(&snapshot_path(dir.path(), "item-1"), &record).expect("newer failure");
+
+        let reopened = DownloadManager::open(dir.path()).expect("reopen");
+        let view = &reopened.list()[0];
+        assert_eq!(view.state, DownloadState::Failed);
+        assert_eq!(view.durable_offset, 5, "offset does not identify attempts");
+    }
+
+    #[test]
     fn a_newer_snapshot_restores_the_durable_offset_on_open() {
         let dir = tempfile::tempdir().expect("tempdir");
         let mut jobs = BTreeMap::new();
@@ -628,6 +965,7 @@ mod tests {
             expected_total_length: Some(100),
             durable_offset: 40,
             temp_name: Some("0123456789abcdef.part".to_owned()),
+            verification: None,
         };
         persist::save(&snapshot_path(dir.path(), "item-1"), &record).expect("snapshot");
 
@@ -665,6 +1003,7 @@ mod tests {
             expected_total_length: Some(100),
             durable_offset: 10,
             temp_name: Some("0123456789abcdef.part".to_owned()),
+            verification: None,
         };
         persist::save(&snapshot_path(dir.path(), "item-1"), &record).expect("snapshot");
         restore_snapshots(dir.path(), &mut jobs);

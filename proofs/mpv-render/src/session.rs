@@ -256,6 +256,7 @@ pub enum PlaybackProperty {
     Mute,
     SubtitleDelay,
     SubtitleTrackId,
+    SecondarySubtitleTrackId,
 }
 
 impl PlaybackProperty {
@@ -270,6 +271,7 @@ impl PlaybackProperty {
             Self::Mute => "mute",
             Self::SubtitleDelay => "sub-delay",
             Self::SubtitleTrackId => "current-tracks/sub/id",
+            Self::SecondarySubtitleTrackId => "secondary-sid",
         }
     }
 
@@ -282,6 +284,7 @@ impl PlaybackProperty {
             | Self::SubtitleDelay => MPV_FORMAT_DOUBLE,
             Self::Paused | Self::CachePaused | Self::Mute => MPV_FORMAT_FLAG,
             Self::SubtitleTrackId => MPV_FORMAT_INT64,
+            Self::SecondarySubtitleTrackId => MPV_FORMAT_STRING,
         }
     }
 }
@@ -308,6 +311,7 @@ pub enum PlaybackPropertyValue {
     /// ID of the currently selected primary subtitle track. `None` means no
     /// adjustable track is selected or libmpv reports it unavailable.
     SubtitleTrackId(Option<i64>),
+    SecondarySubtitleTrackId(Option<i64>),
     /// A value format not requested by this adapter; its data is never read.
     UnsupportedFormat {
         property: PlaybackProperty,
@@ -865,25 +869,17 @@ impl MpvSession {
         )?;
         let value = validate_selection(inventory, kind.clone(), selection)?;
         let request_id = NEXT_ASYNC_REQUEST_ID.fetch_add(1, Ordering::Relaxed);
-        let (response_tx, response_rx) = mpsc::sync_channel(1);
         self.worker_tx
             .try_send(WorkerMessage::SelectTrack {
                 request_id,
                 generation: inventory.generation,
                 kind,
                 value,
-                response: response_tx,
             })
             .map_err(|error| match error {
                 TrySendError::Full(_) => TrackSelectionError::QueueFull,
                 TrySendError::Disconnected(_) => TrackSelectionError::WorkerUnavailable,
             })?;
-        response_rx
-            .recv_timeout(WORKER_REPLY_TIMEOUT)
-            .map_err(|error| match error {
-                mpsc::RecvTimeoutError::Timeout => TrackSelectionError::WorkerUnavailable,
-                mpsc::RecvTimeoutError::Disconnected => TrackSelectionError::WorkerUnavailable,
-            })??;
         Ok(CommandId(request_id))
     }
 
@@ -1230,7 +1226,6 @@ enum WorkerMessage {
         generation: u64,
         kind: TrackKind,
         value: String,
-        response: SyncSender<Result<(), TrackSelectionError>>,
     },
     ObserveProperty {
         id: ObservationId,
@@ -1556,6 +1551,7 @@ fn worker_main(
             (c"config", c"no"),
             (c"load-scripts", c"no"),
             (c"vo", c"libmpv"),
+            (c"alang", c"eng,en"),
             // Do not let either mpv's libcurl backend or FFmpeg's HTTP backend
             // forward playback headers through an unvalidated redirect.
             (c"curl-max-redirects", c"0"),
@@ -1878,7 +1874,6 @@ fn worker_main(
                 generation,
                 kind,
                 value,
-                response,
             }) => {
                 drain_events(
                     &api,
@@ -1929,7 +1924,16 @@ fn worker_main(
                         Err(TrackSelectionError::WrongTrackKind)
                     }
                 };
-                let _ = response.send(result);
+                if let Err(error) = result {
+                    let _ = event_tx.send(MpvEvent {
+                        kind: EventKind::CommandSubmissionFailed,
+                        request_id,
+                        error: match error {
+                            TrackSelectionError::SubmissionFailed(code) => code,
+                            _ => MPV_ERROR_INVALID_PARAMETER,
+                        },
+                    });
+                }
                 drain_events(
                     &api,
                     handle,
@@ -2709,6 +2713,29 @@ unsafe fn copy_chapter_string(
     Err(ChapterListError::LimitExceeded)
 }
 
+fn decode_secondary_sid(data: *mut c_void) -> PlaybackPropertyValue {
+    // SAFETY: libmpv's STRING property data points to an event-owned char pointer.
+    let value = unsafe { ptr::read_unaligned(data.cast::<*const std::ffi::c_char>()) };
+    if value.is_null() {
+        return PlaybackPropertyValue::InvalidData(PlaybackProperty::SecondarySubtitleTrackId);
+    }
+    // SAFETY: libmpv guarantees a NUL-terminated property string until the next event.
+    let bytes = unsafe { CStr::from_ptr(value) }.to_bytes();
+    let selection = if bytes == b"no" {
+        Some(None)
+    } else {
+        std::str::from_utf8(bytes)
+            .ok()
+            .and_then(|s| s.parse::<i64>().ok())
+            .filter(|id| *id > 0)
+            .map(Some)
+    };
+    selection.map_or(
+        PlaybackPropertyValue::InvalidData(PlaybackProperty::SecondarySubtitleTrackId),
+        PlaybackPropertyValue::SecondarySubtitleTrackId,
+    )
+}
+
 fn decode_property_value(
     property: PlaybackProperty,
     event_data: *mut c_void,
@@ -2723,6 +2750,9 @@ fn decode_property_value(
         PlaybackProperty::Mute => PlaybackPropertyValue::Muted(None),
         PlaybackProperty::SubtitleDelay => PlaybackPropertyValue::SubtitleDelay(None),
         PlaybackProperty::SubtitleTrackId => PlaybackPropertyValue::SubtitleTrackId(None),
+        PlaybackProperty::SecondarySubtitleTrackId => {
+            PlaybackPropertyValue::SecondarySubtitleTrackId(None)
+        }
     };
     if event_data.is_null() {
         return unavailable;
@@ -2810,11 +2840,11 @@ fn decode_property_value(
             PlaybackPropertyValue::SubtitleDelay(value.is_finite().then_some(value))
         }
         PlaybackProperty::SubtitleTrackId => {
-            // SAFETY: Format was checked against MPV_FORMAT_INT64 and data is
-            // non-null. The scalar is copied while the event is still valid.
+            // SAFETY: The event contains an INT64 scalar copied before the next wait.
             let value = unsafe { ptr::read_unaligned(property_event.data.cast::<i64>()) };
             PlaybackPropertyValue::SubtitleTrackId((value >= 0).then_some(value))
         }
+        PlaybackProperty::SecondarySubtitleTrackId => decode_secondary_sid(property_event.data),
     }
 }
 
@@ -2829,6 +2859,9 @@ fn unavailable_property_value(property: PlaybackProperty) -> PlaybackPropertyVal
         PlaybackProperty::Mute => PlaybackPropertyValue::Muted(None),
         PlaybackProperty::SubtitleDelay => PlaybackPropertyValue::SubtitleDelay(None),
         PlaybackProperty::SubtitleTrackId => PlaybackPropertyValue::SubtitleTrackId(None),
+        PlaybackProperty::SecondarySubtitleTrackId => {
+            PlaybackPropertyValue::SecondarySubtitleTrackId(None)
+        }
     }
 }
 
@@ -2900,15 +2933,18 @@ fn decode_property_read_value(
                 PlaybackProperty::Paused
                 | PlaybackProperty::CachePaused
                 | PlaybackProperty::Mute
-                | PlaybackProperty::SubtitleTrackId => PlaybackPropertyValue::InvalidData(property),
+                | PlaybackProperty::SubtitleTrackId
+                | PlaybackProperty::SecondarySubtitleTrackId => {
+                    PlaybackPropertyValue::InvalidData(property)
+                }
             }
         }
         PlaybackProperty::SubtitleTrackId => {
-            // SAFETY: The requested and returned formats are INT64, and data
-            // is non-null. Copy before the next event wait invalidates it.
+            // SAFETY: The requested and returned formats are INT64, and data is non-null.
             let value = unsafe { ptr::read_unaligned(property_event.data.cast::<i64>()) };
             PlaybackPropertyValue::SubtitleTrackId((value >= 0).then_some(value))
         }
+        PlaybackProperty::SecondarySubtitleTrackId => decode_secondary_sid(property_event.data),
     }
 }
 
@@ -2942,6 +2978,44 @@ fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn secondary_track_read_decodes_selected_and_off() {
+        for (text, expected) in [
+            (
+                c"3",
+                PlaybackPropertyValue::SecondarySubtitleTrackId(Some(3)),
+            ),
+            (c"no", PlaybackPropertyValue::SecondarySubtitleTrackId(None)),
+            (
+                c"auto",
+                PlaybackPropertyValue::InvalidData(PlaybackProperty::SecondarySubtitleTrackId),
+            ),
+        ] {
+            let mut value = text.as_ptr();
+            let mut reply = MpvEventProperty {
+                _name: c"secondary-sid".as_ptr(),
+                format: MPV_FORMAT_STRING,
+                data: (&mut value as *mut *const std::ffi::c_char).cast(),
+            };
+            assert_eq!(
+                decode_property_read_value(
+                    PlaybackProperty::SecondarySubtitleTrackId,
+                    0,
+                    (&mut reply as *mut MpvEventProperty).cast()
+                ),
+                expected
+            );
+        }
+        assert_eq!(
+            decode_property_read_value(
+                PlaybackProperty::SecondarySubtitleTrackId,
+                -1,
+                ptr::null_mut()
+            ),
+            PlaybackPropertyValue::SecondarySubtitleTrackId(None)
+        );
+    }
 
     #[test]
     fn asynchronous_pause_reads_preserve_the_observed_flag() {

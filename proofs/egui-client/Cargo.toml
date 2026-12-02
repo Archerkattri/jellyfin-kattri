@@ -14,6 +14,7 @@ path = "src/lib.rs"
 default = []
 eframe-demo = ["dep:eframe"]
 photo-counters = ["kattri-client-core/photo-counters"]
+perf-bench = []
 
 [[bin]]
 name = "jellyfin-egui-client"
@@ -56,5 +57,6 @@ tokio = { version = "1", features = ["io-util", "macros", "net", "rt", "sync", "
 [dev-dependencies]
 base64 = "=0.23.1"
 ed25519-dalek = "=3.0.0"
+jellyfin-playback-relay = { path = "../../crates/playback-relay", features = ["test-support"] }
 serde_json = "1"
 mpv-render-proof = { path = "../mpv-render" }

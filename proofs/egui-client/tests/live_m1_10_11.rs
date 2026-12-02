@@ -193,9 +193,24 @@ fn live_search_and_profile_playback_negotiation_are_read_only() {
             }
         }
 
+        let diagnostic_title = env::var("KATTRI_QA_EPISODE_TITLE").ok();
+        let diagnostic_results = if let Some(title) = diagnostic_title.as_deref() {
+            client.list_items(&session, &ItemQuery {
+                recursive: true,
+                limit: 30,
+                search_term: Some(title.to_owned()),
+                include_item_types: Some(vec!["Episode".to_owned(), "Movie".to_owned()]),
+                ..ItemQuery::default()
+            }).await.expect("diagnostic item lookup failed").items
+        } else {
+            Vec::new()
+        };
         let mut candidate_ids = Vec::new();
         let mut seen_ids = HashSet::new();
-        for item in latest.iter().chain(search_results.items.iter()) {
+        for item in diagnostic_results.iter().chain(latest.iter()).chain(search_results.items.iter()) {
+            if diagnostic_title.as_ref().is_some_and(|title| !item.name.eq_ignore_ascii_case(title)) {
+                continue;
+            }
             if matches!(item.item_type.as_deref(), Some("Movie" | "Episode"))
                 && seen_ids.insert(item.id.as_str())
             {
@@ -246,6 +261,11 @@ fn live_search_and_profile_playback_negotiation_are_read_only() {
                                 video_codec(selection.media_source, "Video").to_ascii_lowercase(),
                                 video_codec(selection.media_source, "Audio").to_ascii_lowercase(),
                             );
+                            if diagnostic_title.is_some() {
+                                for stream in selection.media_source.media_streams.iter().flatten() {
+                                    println!("diagnostic stream type={:?} codec={:?} resolution={:?}x{:?} language={:?}", stream.stream_type, stream.codec, stream.width, stream.height, stream.language);
+                                }
+                            }
                             if selection.method == PlaybackMethod::DirectPlay
                                 && let Some(probe_profile) =
                                     direct_stream_probe_profile(&profile, selection.media_source)

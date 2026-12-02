@@ -33,6 +33,8 @@ pub struct MpvStreamValues {
     pub transfer: Option<String>,
     /// `video-params/primaries`.
     pub primaries: Option<String>,
+    /// `video-params/colorlevels`. mpv string values such as `tv` or `pc`. Shown verbatim.
+    pub color_range: Option<String>,
     /// `hwdec-current`.
     pub hardware_decoder: Option<String>,
     /// `current-tracks/audio/codec`.
@@ -125,6 +127,7 @@ fn video_input(stream: &MpvStreamValues) -> Option<VideoInput> {
             .and_then(bit_depth_from_pixel_format),
         transfer: stream.transfer.clone(),
         primaries: stream.primaries.clone(),
+        color_range: stream.color_range.clone(),
     };
     (video != VideoInput::default()).then_some(video)
 }
@@ -237,6 +240,7 @@ mod tests {
             pixel_format: s("yuv420p10"),
             transfer: s("pq"),
             primaries: s("bt.2020"),
+            color_range: None,
             hardware_decoder: s("no"),
             audio_codec: s("ac3"),
             audio_channel_count: s("6"),

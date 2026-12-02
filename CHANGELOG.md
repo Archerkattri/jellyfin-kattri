@@ -4,13 +4,14 @@ All notable changes to Jellyfin Kattri are recorded here. The project follows
 [Semantic Versioning](https://semver.org/). Dates are release dates on GitHub.
 Everything before 0.7.0 was published as a prerelease.
 
-## 1.0.3 - Unreleased
+## 1.0.3 - 2026-12-01
 
-Draft for the next local release candidate. It supersedes the unpublished 1.0.2 draft; the
-published release remains 1.0.1.
+Patch and parity release with DirectPlay quality switching, PGS/subtitle runtime probes, UI performance optimizations, and dependency updates.
 
 ### Added
 
+- DirectPlay quality switching in the player bar and worker, reusing the active loopback relay when the proven DirectPlay source stays unchanged and restoring pause/position across reloads.
+- Runtime probe coverage for PGS/bitmap subtitle switching, secondary subtitle rendering, track identity, reload pause restoration, and repeated playback retention.
 - Library pages and search results render poster cards with two-line titles, year, runtime and rating, matching the Home shelves. Search keeps its grouped layout and the card context menu.
 - The About page reports the runtime the host actually loaded: libmpv and FFmpeg versions and the GPU identity, alongside the app version, build target, device-ID file and log folder.
 - The profile menu now offers signed-in Quick Connect, a server account panel with an explicit

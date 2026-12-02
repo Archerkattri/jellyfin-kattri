@@ -44,6 +44,8 @@ pub(crate) struct SettingsState {
     settings: Settings,
     notice: Option<String>,
     save_failure_logged: bool,
+    save_failed: bool,
+    dirty: bool,
     /// The profile file exists but could not be understood. Saves are refused so a single
     /// bad value cannot turn into a whole-file overwrite with defaults.
     load_failed: bool,
@@ -62,6 +64,7 @@ struct SettingsWriter {
     /// The most recent save result received, so a switch can tell whether the latest
     /// snapshot reached disk.
     latest: Option<(u64, Result<(), String>)>,
+    persisted_revision: u64,
 }
 
 #[derive(Default)]
@@ -113,6 +116,7 @@ impl SettingsWriter {
             thread: Some(worker),
             next_revision: 0,
             latest: None,
+            persisted_revision: 0,
         })
     }
 
@@ -139,10 +143,17 @@ impl SettingsWriter {
         while let Ok(result) = self.results.try_recv() {
             results.push(result);
         }
-        if let Some((revision, result)) = results.last() {
-            self.latest = Some((*revision, result.clone()));
+        for (revision, result) in &results {
+            self.record_result(*revision, result.clone());
         }
         results
+    }
+
+    fn record_result(&mut self, revision: u64, result: Result<(), String>) {
+        if result.is_ok() {
+            self.persisted_revision = revision;
+        }
+        self.latest = Some((revision, result));
     }
 
     #[cfg(test)]
@@ -198,6 +209,8 @@ impl SettingsState {
                     settings: Settings::default(),
                     notice: None,
                     save_failure_logged: false,
+                    save_failed: false,
+                    dirty: false,
                     load_failed: false,
                 };
                 state.writer = state.spawn_writer();
@@ -227,6 +240,8 @@ impl SettingsState {
             settings: Settings::default(),
             notice: Some(notice.to_owned()),
             save_failure_logged: false,
+            save_failed: false,
+            dirty: false,
             load_failed: false,
         }
     }
@@ -255,6 +270,10 @@ impl SettingsState {
     /// Notice for the settings page, such as a failed save. `None` when all is well.
     pub(crate) fn notice(&self) -> Option<&str> {
         self.notice.as_deref()
+    }
+
+    pub(crate) fn can_retry_save(&self) -> bool {
+        self.dirty && self.save_failed
     }
 
     /// Notice from launch, such as a missing profile folder. The app shows it once.
@@ -357,9 +376,12 @@ impl SettingsState {
         let (Some(store), Some(name)) = (self.store.as_ref(), self.profile.as_deref()) else {
             return;
         };
-        // A queued save is newer than the file. Reading the file now would drop it, such as a
-        // series language pick made during playback (M2-10), so keep the values until it lands.
-        if self.writer.as_ref().is_some_and(SettingsWriter::in_flight) {
+        // A finished save may have failed; only a successful save makes reload safe.
+        if self.dirty
+            || self.writer.as_ref().is_some_and(|writer| {
+                writer.in_flight() || writer.persisted_revision < writer.next_revision
+            })
+        {
             return;
         }
         match store.load_settings(name) {
@@ -409,6 +431,14 @@ impl SettingsState {
         if self.settings == *before {
             return;
         }
+        self.dirty = true;
+        self.retry_save();
+    }
+
+    pub(crate) fn retry_save(&mut self) {
+        if !self.dirty {
+            return;
+        }
         if self.load_failed {
             self.notice = Some(
                 "Settings are not saved because the file on disk could not be read. Fix or reset the file first."
@@ -417,14 +447,16 @@ impl SettingsState {
             return;
         }
         let Some(writer) = self.writer.as_mut() else {
+            self.save_failed = true;
             self.notice = Some(
                 "Settings could not be saved. Check the settings folder and try again.".to_owned(),
             );
             return;
         };
         match writer.enqueue(self.settings.clone()) {
-            Ok(_) => self.notice = None,
+            Ok(_) => {}
             Err(_) => {
+                self.save_failed = true;
                 self.notice = Some(
                     "Settings could not be saved. Check the settings folder and try again."
                         .to_owned(),
@@ -436,14 +468,19 @@ impl SettingsState {
     /// Block until the newest queued snapshot is acknowledged by the writer thread.
     #[cfg(test)]
     pub(crate) fn wait_for_pending_save(&mut self) {
-        let Some(writer) = self.writer.as_mut() else {
-            return;
-        };
-        while writer.in_flight() {
-            let Ok((revision, result)) = writer.receive_result() else {
-                break;
+        loop {
+            let Some(writer) = self.writer.as_mut() else {
+                return;
             };
-            writer.latest = Some((revision, result));
+            if !writer.in_flight() {
+                return;
+            }
+            let Ok((revision, result)) = writer.receive_result() else {
+                return;
+            };
+            writer.record_result(revision, result.clone());
+            let latest_revision = writer.next_revision;
+            self.apply_save_result(latest_revision, revision, result);
         }
     }
 
@@ -469,8 +506,13 @@ impl SettingsState {
             return;
         }
         match result {
-            Ok(()) => self.notice = None,
+            Ok(()) => {
+                self.dirty = false;
+                self.save_failed = false;
+                self.notice = None;
+            }
             Err(error) => {
+                self.save_failed = true;
                 if !self.save_failure_logged {
                     tracing::warn!(%error, "settings could not be saved");
                     self.save_failure_logged = true;
@@ -789,6 +831,39 @@ mod tests {
         );
         drop(state);
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn failed_save_survives_reload_until_successful_retry() {
+        let (dir, mut state) = temp_profile_store("failed-reload");
+        let file = dir.join("default").join("settings.toml");
+        std::fs::remove_file(&file).expect("remove initial settings file");
+        std::fs::create_dir(&file).expect("block settings file with a directory");
+        let before = state.settings().clone();
+        state.settings_mut().audio.gapless = !before.audio.gapless;
+        let edited = state.settings().clone();
+        state.save_if_changed(&before);
+        state.wait_for_pending_save();
+        let writer = state.writer.as_ref().expect("writer exists");
+        assert!(!writer.in_flight());
+        assert_eq!(writer.persisted_revision, 0);
+        let error = state.notice().expect("failure is visible").to_owned();
+        state.reload();
+        assert_eq!(state.settings(), &edited);
+        assert_eq!(state.notice(), Some(error.as_str()));
+
+        std::fs::remove_dir(&file).expect("remove save obstruction");
+        state.retry_save();
+        assert_eq!(state.notice(), Some(error.as_str()));
+        state.wait_for_pending_save();
+        assert!(state.notice().is_none());
+        let writer = state.writer.as_ref().expect("writer exists");
+        assert_eq!(writer.persisted_revision, writer.next_revision);
+        state.settings_mut().audio.gapless = before.audio.gapless;
+        state.reload();
+        assert_eq!(state.settings(), &edited);
+        drop(state);
+        let _ = std::fs::remove_dir_all(dir);
     }
 
     #[test]

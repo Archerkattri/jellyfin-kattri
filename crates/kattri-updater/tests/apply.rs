@@ -200,6 +200,24 @@ fn rollback_refuses_when_kept_build_fails_its_digest() {
 }
 
 #[test]
+fn rollback_retains_recovery_evidence_when_restored_slot_is_corrupt() {
+    let v = verified(NEW_VERSION, 7, NEW_BYTES);
+    let mut store = store_at_old();
+    apply_verified(&mut store, &v, "windows", "x64", NEW_BYTES).unwrap();
+    store.fail_on(Op::CorruptSwap);
+
+    assert_eq!(
+        rollback(&mut store).unwrap_err(),
+        ApplyError::PreviousMismatch
+    );
+    assert!(store.journal().unwrap().pending.is_some());
+    assert_eq!(store.previous_slot().unwrap().bytes, OLD_BYTES);
+    store.clear_failure(Op::CorruptSwap);
+    rollback(&mut store).unwrap();
+    assert_eq!(store.installed_slot().unwrap().bytes, OLD_BYTES);
+}
+
+#[test]
 fn rollback_retry_after_journal_failure_keeps_the_restored_build_installed() {
     let v = verified(NEW_VERSION, 7, NEW_BYTES);
     let mut store = store_at_old();
@@ -236,6 +254,28 @@ fn rollback_retry_after_journal_failure_keeps_the_restored_build_installed() {
     let journal = store.journal().unwrap();
     assert!(journal.pending.is_none());
     assert_eq!(journal.failed_targets, [NEW_VERSION.to_owned()]);
+}
+
+#[test]
+fn committed_slot_does_not_prove_activation_or_health() {
+    let v = verified(NEW_VERSION, 7, NEW_BYTES);
+    let mut store = store_at_old();
+    apply_verified(&mut store, &v, "windows", "x64", NEW_BYTES).unwrap();
+
+    assert!(!mark_healthy(&mut store, NEW_VERSION).unwrap());
+    assert_eq!(
+        on_launch(&mut store, OLD_VERSION).unwrap(),
+        LaunchOutcome::Staged {
+            target: NEW_VERSION.to_owned()
+        }
+    );
+    assert!(store.journal().unwrap().pending.is_some());
+    assert!(store.previous_slot().is_some());
+    assert!(matches!(
+        on_launch(&mut store, NEW_VERSION).unwrap(),
+        LaunchOutcome::HealthCheckPending { .. }
+    ));
+    assert!(mark_healthy(&mut store, NEW_VERSION).unwrap());
 }
 
 #[test]

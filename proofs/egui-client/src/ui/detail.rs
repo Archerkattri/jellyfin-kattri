@@ -101,6 +101,7 @@ impl DetailPanel {
         ui: &mut Ui,
         item: &BaseItemDto,
         artwork: Option<&egui::TextureHandle>,
+        chapter_texture: impl Fn(usize) -> Option<egui::TextureId>,
         actions: impl FnOnce(&mut Ui),
     ) -> DetailHeaderResponse {
         let width = ui.available_width().max(1.0);
@@ -300,7 +301,7 @@ impl DetailPanel {
                 self.show_overview_for(ui, &item.id, overview);
             });
         }
-        self.show_chapters_strip(ui, item);
+        self.show_chapters_strip(ui, item, chapter_texture);
         DetailHeaderResponse { back }
     }
 
@@ -347,7 +348,12 @@ impl DetailPanel {
         }
     }
 
-    fn show_chapters_strip(&mut self, ui: &mut Ui, item: &BaseItemDto) {
+    fn show_chapters_strip(
+        &mut self,
+        ui: &mut Ui,
+        item: &BaseItemDto,
+        chapter_texture: impl Fn(usize) -> Option<egui::TextureId>,
+    ) {
         let Some(chapters) = item.chapters.as_deref().filter(|list| !list.is_empty()) else {
             return;
         };
@@ -374,6 +380,9 @@ impl DetailPanel {
                             .show(ui, |ui| {
                                 ui.set_min_width(140.0);
                                 ui.vertical(|ui| {
+                                    if let Some(texture) = chapter_texture(index) {
+                                        ui.image((texture, egui::vec2(144.0, 81.0)));
+                                    }
                                     ui.label(RichText::new(&name).strong().size(13.0));
                                     ui.label(
                                         RichText::new(&timestamp)
@@ -946,20 +955,27 @@ mod tests {
                 ..Default::default()
             },
             |ui| {
-                panel.show(ui, &item, None, |ui| {
-                    ui.horizontal_wrapped(|ui| {
-                        for label in [
-                            "Play",
-                            "Trailer",
-                            "Mark watched",
-                            "Add to favorites",
-                            "Download",
-                            "More options",
-                        ] {
-                            let _ = ui.add_sized(Vec2::new(140.0, 44.0), egui::Button::new(label));
-                        }
-                    });
-                });
+                panel.show(
+                    ui,
+                    &item,
+                    None,
+                    |_| None,
+                    |ui| {
+                        ui.horizontal_wrapped(|ui| {
+                            for label in [
+                                "Play",
+                                "Trailer",
+                                "Mark watched",
+                                "Add to favorites",
+                                "Download",
+                                "More options",
+                            ] {
+                                let _ =
+                                    ui.add_sized(Vec2::new(140.0, 44.0), egui::Button::new(label));
+                            }
+                        });
+                    },
+                );
             },
         );
         output.textures_delta.clear();
@@ -1062,7 +1078,7 @@ mod tests {
                 ..Default::default()
             },
             |ui| {
-                panel.show(ui, &item, None, |_| {});
+                panel.show(ui, &item, None, |_| None, |_| {});
             },
         );
         output.textures_delta.clear();
@@ -1093,7 +1109,7 @@ mod tests {
                 ..Default::default()
             },
             |ui| {
-                panel.show(ui, &item, None, |_| {});
+                panel.show(ui, &item, None, |_| None, |_| {});
             },
         );
         let _ = context.run_ui(
@@ -1103,7 +1119,7 @@ mod tests {
                 ..Default::default()
             },
             |ui| {
-                panel.show(ui, &item, None, |_| {});
+                panel.show(ui, &item, None, |_| None, |_| {});
             },
         );
         assert_eq!(panel.take_requested_chapter_ticks(), Some(900_000_000));

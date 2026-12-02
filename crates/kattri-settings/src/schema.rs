@@ -79,6 +79,10 @@ pub const MAX_TITLE_STYLE_ENTRIES: usize = 500;
 pub const MAX_TITLE_STYLE_ITEM_ID_CHARS: usize = 64;
 /// Largest allowed idle time before the in-app screensaver starts, in seconds. Zero disables it.
 pub const SCREENSAVER_IDLE_SECONDS_MAX: u32 = 3600;
+/// Largest auto-rotation interval the settings schema accepts.
+pub const HOME_HERO_ROTATION_SECONDS_MAX: u32 = 60;
+/// Smallest auto-rotation interval the settings schema accepts.
+pub const HOME_HERO_ROTATION_SECONDS_MIN: u32 = 3;
 
 /// Smallest allowed playback cache, in MiB (M2-06).
 ///
@@ -230,6 +234,11 @@ pub struct GeneralSettings {
     /// Seconds without input before the in-app screensaver starts. Zero turns it off.
     /// Clamped to 0..=[`SCREENSAVER_IDLE_SECONDS_MAX`] on load.
     pub screensaver_idle_seconds: u32,
+    /// Whether the Home hero automatically rotates through its featured items.
+    pub home_hero_auto_rotate: bool,
+    /// Seconds between Home hero rotations. Clamped to
+    /// 3..=[`HOME_HERO_ROTATION_SECONDS_MAX`] on load.
+    pub home_hero_rotation_seconds: u32,
     #[serde(rename = "_unknown", skip_serializing_if = "toml::Table::is_empty")]
     pub unknown: toml::Table,
 }
@@ -262,6 +271,8 @@ impl Default for GeneralSettings {
                 .map(|section| (*section).to_owned())
                 .collect(),
             screensaver_idle_seconds: 0,
+            home_hero_auto_rotate: true,
+            home_hero_rotation_seconds: 8,
             unknown: toml::Table::new(),
         }
     }
@@ -277,6 +288,13 @@ impl GeneralSettings {
             0,
             SCREENSAVER_IDLE_SECONDS_MAX,
             "general.screensaver_idle_seconds",
+            &mut changed,
+        );
+        clamp_into(
+            &mut self.home_hero_rotation_seconds,
+            HOME_HERO_ROTATION_SECONDS_MIN,
+            HOME_HERO_ROTATION_SECONDS_MAX,
+            "general.home_hero_rotation_seconds",
             &mut changed,
         );
         changed
@@ -499,6 +517,12 @@ impl Settings {
                 "must be between 0.25 and 4.0",
             ));
         }
+        if !(1..=120).contains(&self.playback.seek_step_seconds) {
+            return Err(invalid(
+                "playback.seek_step_seconds",
+                "must be between 1 and 120",
+            ));
+        }
         if !(CACHE_MB_MIN..=CACHE_MB_MAX).contains(&self.playback.cache_mb) {
             return Err(invalid("playback.cache_mb", "must be between 16 and 4096"));
         }
@@ -554,6 +578,14 @@ impl Settings {
             return Err(invalid(
                 "general.screensaver_idle_seconds",
                 "must be at most 3600",
+            ));
+        }
+        if self.general.home_hero_rotation_seconds < HOME_HERO_ROTATION_SECONDS_MIN
+            || self.general.home_hero_rotation_seconds > HOME_HERO_ROTATION_SECONDS_MAX
+        {
+            return Err(invalid(
+                "general.home_hero_rotation_seconds",
+                "must be between 3 and 60",
             ));
         }
         if self.subtitles.title_styles.len() > MAX_TITLE_STYLE_ENTRIES {
@@ -636,6 +668,8 @@ pub struct PlaybackSettings {
     pub frame_drop: bool,
     /// Legacy `video.default_playback_speed`. Validated to 0.25..=4.0.
     pub default_speed: f32,
+    /// Jump interval for the on-screen transport controls, in seconds.
+    pub seek_step_seconds: u32,
     /// Legacy `video.cache`, in MiB (enum 10 / 75 / 150 / 500). Maps to `demuxer-max-bytes`.
     /// Range 16..=4096 (M2-06). Out-of-range values are clamped on load.
     pub cache_mb: u32,
@@ -679,6 +713,7 @@ impl Default for PlaybackSettings {
             sync_mode: SyncMode::DisplayResample,
             frame_drop: true,
             default_speed: 1.0,
+            seek_step_seconds: 10,
             cache_mb: 32,
             demuxer_backbuffer_mb: 16,
             demuxer_readahead_secs: 5,

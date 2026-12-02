@@ -31,6 +31,7 @@ pub(crate) mod property {
     pub(crate) const PIXEL_FORMAT: &CStr = c"video-params/pixelformat";
     pub(crate) const TRANSFER: &CStr = c"video-params/gamma";
     pub(crate) const PRIMARIES: &CStr = c"video-params/primaries";
+    pub(crate) const COLOR_RANGE: &CStr = c"video-params/colorlevels";
     pub(crate) const HARDWARE_DECODER: &CStr = c"hwdec-current";
     pub(crate) const AUDIO_CODEC: &CStr = c"current-tracks/audio/codec";
     pub(crate) const AUDIO_CHANNEL_COUNT: &CStr = c"audio-params/channel-count";
@@ -63,6 +64,8 @@ pub struct StreamSnapshot {
     pub transfer: CapabilityValue<String>,
     /// Color primaries mpv uses, `video-params/primaries`: `bt.2020`, `bt.709`, ...
     pub primaries: CapabilityValue<String>,
+    /// Color range mpv uses, `video-params/colorlevels`: `tv`, `pc`, ... Shown verbatim.
+    pub color_range: CapabilityValue<String>,
     /// Hardware decoder in use, `hwdec-current`. mpv reports `no` for software decoding.
     pub hardware_decoder: CapabilityValue<String>,
     /// Codec of the selected audio track.
@@ -102,6 +105,7 @@ impl StreamSnapshot {
             pixel_format: read(property::PIXEL_FORMAT),
             transfer: read(property::TRANSFER),
             primaries: read(property::PRIMARIES),
+            color_range: read(property::COLOR_RANGE),
             hardware_decoder: read(property::HARDWARE_DECODER),
             audio_codec: read(property::AUDIO_CODEC),
             audio_channel_count: read(property::AUDIO_CHANNEL_COUNT),
@@ -125,6 +129,7 @@ impl StreamSnapshot {
             pixel_format: text(&self.pixel_format),
             transfer: text(&self.transfer),
             primaries: text(&self.primaries),
+            color_range: text(&self.color_range),
             hardware_decoder: text(&self.hardware_decoder),
             audio_codec: text(&self.audio_codec),
             audio_channel_count: text(&self.audio_channel_count),
@@ -239,6 +244,7 @@ mod tests {
             &snapshot.pixel_format,
             &snapshot.transfer,
             &snapshot.primaries,
+            &snapshot.color_range,
             &snapshot.hardware_decoder,
             &snapshot.audio_codec,
             &snapshot.audio_channel_count,
@@ -261,7 +267,7 @@ mod tests {
         let mut unique = names.clone();
         unique.sort();
         unique.dedup();
-        assert_eq!(names.len(), 15);
+        assert_eq!(names.len(), 16);
         assert_eq!(unique.len(), names.len());
     }
 

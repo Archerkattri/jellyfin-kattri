@@ -256,6 +256,22 @@ impl RelayPlaybackUrl {
     pub fn as_str(&self) -> &str {
         self.0.as_str()
     }
+
+    /// Re-wrap an already-validated loopback capability URL for same-source relay reuse.
+    pub fn from_existing_loopback(url: String) -> Result<Self, RelayError> {
+        let parsed = Url::parse(&url).map_err(|_| RelayError::InvalidSource)?;
+        let is_loopback = parsed.scheme() == "http" && parsed.host_str() == Some("127.0.0.1");
+        if !is_loopback {
+            return Err(RelayError::InvalidSource);
+        }
+        Ok(Self(Zeroizing::new(url)))
+    }
+
+    /// Test-only constructor for a synthetic capability URL.
+    #[cfg(any(test, feature = "test-support"))]
+    pub fn for_test(url: impl Into<String>) -> Self {
+        Self(Zeroizing::new(url.into()))
+    }
 }
 
 impl fmt::Debug for RelayPlaybackUrl {
@@ -284,6 +300,15 @@ impl RelayHandle {
             Ok(Ok(())) => Ok(()),
             Ok(Err(error)) => Err(error),
             _ => Err(RelayError::ShutdownFailed),
+        }
+    }
+
+    /// Test-only inert handle with no backing relay thread.
+    #[cfg(any(test, feature = "test-support"))]
+    pub fn for_test() -> Self {
+        Self {
+            shutdown_sender: None,
+            thread: None,
         }
     }
 }

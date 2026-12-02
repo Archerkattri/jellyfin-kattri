@@ -247,6 +247,8 @@ pub struct HomeState {
     rows: [HomeRowState; 3],
     suppressed_series_ids: BTreeSet<String>,
     hero: HeroBanner,
+    /// Index into the current hero candidate list. `None` means "first candidate".
+    /// Whether rotation is currently paused by interaction/focus.
     libraries_status: RowStatus,
     libraries_request_id: u64,
     libraries: Vec<UserView>,
@@ -829,6 +831,13 @@ fn card_view(card: &HomeCard) -> RowCard {
 
 /// Draws the hero and the three rows. Artwork requests for visible cards are appended to
 /// `visible_artwork`; the caller forwards them to the shared lazy-artwork scheduler.
+pub(super) struct HeroRotation {
+    pub now_seconds: f64,
+    pub auto_rotate: bool,
+    pub interval_seconds: f64,
+    pub reduce_motion: bool,
+}
+
 pub(super) fn show(
     ui: &mut egui::Ui,
     state: &mut HomeState,
@@ -836,16 +845,76 @@ pub(super) fn show(
     focus_entries: &mut Vec<CardFocus>,
     visible_artwork: &mut Vec<(String, String)>,
     hero_backdrop: Option<SizedTexture>,
+    HeroRotation {
+        now_seconds,
+        auto_rotate,
+        interval_seconds,
+        reduce_motion,
+    }: HeroRotation,
 ) -> Option<HomeAction> {
     let mut action = None;
+    let hero_rotation_paused = ui.input(|i| i.pointer.any_click() || i.pointer.any_down());
     let suppressed_series_ids = state.suppressed_series_ids.clone();
     let sections = state.sections;
-    let combined_cards: Vec<HomeCard> = if sections.combine_continue_next_up {
-        state.combined_cards().into_iter().cloned().collect()
-    } else {
-        Vec::new()
+    // Collect borrowed references to the ordered, filtered hero candidates without
+    // cloning every HomeCard on every frame.
+    let hero_candidates: Vec<&HomeCard> = {
+        let mut candidates = Vec::new();
+        let combined_slot = sections.combined_row_slot();
+        for section in sections.order {
+            if combined_slot == Some(section) {
+                candidates.extend(combined_home_cards(
+                    &state.rows[row_index(HomeRowKind::ContinueWatching)].cards,
+                    &state.rows[row_index(HomeRowKind::NextUp)].cards,
+                    sections.continue_watching,
+                    sections.next_up,
+                    &suppressed_series_ids,
+                ));
+                continue;
+            }
+            match section {
+                HomeSection::ContinueWatching
+                    if !sections.combine_continue_next_up && sections.continue_watching =>
+                {
+                    candidates.extend(visible_row_cards(
+                        HomeRowKind::ContinueWatching,
+                        &state.rows[row_index(HomeRowKind::ContinueWatching)].cards,
+                        &suppressed_series_ids,
+                    ));
+                }
+                HomeSection::NextUp if !sections.combine_continue_next_up && sections.next_up => {
+                    candidates.extend(visible_row_cards(
+                        HomeRowKind::NextUp,
+                        &state.rows[row_index(HomeRowKind::NextUp)].cards,
+                        &suppressed_series_ids,
+                    ));
+                }
+                HomeSection::Latest if sections.latest => {
+                    candidates.extend(state.rows[row_index(HomeRowKind::Latest)].cards.iter());
+                }
+                _ => {}
+            }
+        }
+        candidates
     };
-    let hero_card = state.hero_card().cloned();
+    let interval = interval_seconds.max(3.0);
+    state.hero.advance_if_due(
+        now_seconds,
+        hero_candidates.len(),
+        interval,
+        reduce_motion || !auto_rotate,
+        hero_rotation_paused,
+    );
+    if let Some(delay) = state.hero.rotation_delay(now_seconds, interval) {
+        ui.ctx()
+            .request_repaint_after(std::time::Duration::from_secs_f64(delay));
+    }
+    let hero_card = hero_candidates
+        .get(state.hero.rotation_index().unwrap_or(0))
+        .copied()
+        .or_else(|| hero_candidates.first().copied())
+        .or_else(|| state.hero_card())
+        .cloned();
     let library_tiles: Vec<_> = state
         .my_media_tiles()
         .into_iter()
@@ -877,7 +946,9 @@ pub(super) fn show(
             overview,
             // Episodes and some titles have no backdrop of their own; their primary artwork
             // (a 16:9 still for episodes) is the fallback.
-            backdrop: hero_backdrop.or_else(|| card_view(card).image),
+            backdrop: hero_backdrop
+                .filter(|_| hero.rotation_index().unwrap_or(0) == 0)
+                .or_else(|| card_view(card).image),
         };
         let options = HeroOptions {
             height: (ui.ctx().content_rect().height() * 0.6).clamp(HERO_HEIGHT, 640.0),
@@ -1127,6 +1198,16 @@ pub(super) fn show(
                     .iter()
                     .map(|kind| (*kind, rows[row_index(*kind)].status.clone()))
                     .collect();
+                let combined_cards: Vec<HomeCard> = combined_home_cards(
+                    &rows[row_index(HomeRowKind::ContinueWatching)].cards,
+                    &rows[row_index(HomeRowKind::NextUp)].cards,
+                    sections.continue_watching,
+                    sections.next_up,
+                    &suppressed_series_ids,
+                )
+                .into_iter()
+                .cloned()
+                .collect();
 
                 if !combined_cards.is_empty() {
                     let cards: Vec<RowCard> = combined_cards.iter().map(card_view).collect();

@@ -66,6 +66,9 @@ pub struct VideoInput {
     pub transfer: Option<String>,
     /// Color primaries name, for example `bt2020` or `bt.2020`.
     pub primaries: Option<String>,
+    /// Color range reported by the player, for example `tv` or `pc`. Shown verbatim;
+    /// it is not interpreted or guessed.
+    pub color_range: Option<String>,
 }
 
 #[derive(Clone, Debug, Default, PartialEq)]
@@ -132,6 +135,7 @@ pub struct VideoInfo {
     pub bit_depth: Option<u32>,
     pub dynamic_range: DynamicRange,
     pub primaries: Option<String>,
+    pub color_range: Option<String>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -271,6 +275,11 @@ impl MediaInfo {
             "Color primaries",
             video.and_then(|v| v.primaries.clone()),
         );
+        push(
+            &mut rows,
+            "Color range",
+            video.and_then(|v| v.color_range.clone()),
+        );
         rows.push(row("Hardware decode", &self.playback.decoding.text()));
 
         if self.audio.is_empty() {
@@ -333,6 +342,7 @@ fn video_info(input: &VideoInput) -> VideoInfo {
                 DynamicRange::from_transfer(&transfer)
             }),
         primaries: input.primaries.as_deref().and_then(clean_text),
+        color_range: input.color_range.as_deref().and_then(clean_text),
     }
 }
 
@@ -466,6 +476,7 @@ mod tests {
                 bit_depth: Some(10),
                 transfer: Some("smpte2084".to_owned()),
                 primaries: Some("bt2020".to_owned()),
+                color_range: None,
             }),
             audio: vec![
                 AudioInput {
@@ -528,6 +539,7 @@ mod tests {
         assert_eq!(value_of(&info, "Bit depth"), "10-bit");
         assert_eq!(value_of(&info, "Dynamic range"), "HDR (PQ)");
         assert_eq!(value_of(&info, "Color primaries"), "bt2020");
+        assert_eq!(value_of(&info, "Color range"), UNAVAILABLE);
     }
 
     #[test]
@@ -544,6 +556,7 @@ mod tests {
                 "Bit depth",
                 "Dynamic range",
                 "Color primaries",
+                "Color range",
                 "Hardware decode",
                 "Audio 1",
                 "Audio 2",
@@ -672,7 +685,7 @@ mod tests {
             );
         }
         assert!(text.contains("Video codec: (hidden)"));
-        assert_eq!(text.lines().count(), 14);
+        assert_eq!(text.lines().count(), 15);
     }
 
     #[test]

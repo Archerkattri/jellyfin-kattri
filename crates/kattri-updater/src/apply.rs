@@ -93,6 +93,8 @@ pub enum ApplyError {
     NoPendingUpdate,
     #[error("no previous build is kept")]
     NoPrevious,
+    #[error("the installed slot does not match the pending update")]
+    InstalledMismatch,
     #[error(
         "the kept previous build does not match the digest recorded when the update was applied"
     )]
@@ -188,7 +190,13 @@ pub fn apply_verified_reader(
             return Err(ApplyError::StagedDigestMismatch);
         }
         crate::verify::verify_artifact_reader(artifact, staged)?;
-        commit_verified_slot(store, &installed, &journal, &manifest.version)
+        commit_verified_slot(
+            store,
+            &installed,
+            &journal,
+            &manifest.version,
+            &artifact.sha256,
+        )
     })();
     finish_apply(store, result)
 }
@@ -259,7 +267,7 @@ fn switch_over<S: InstallStore>(
         return Err(ApplyError::StagedDigestMismatch);
     }
 
-    commit_verified_slot(store, installed, journal, target)
+    commit_verified_slot(store, installed, journal, target, &artifact.sha256)
 }
 
 fn commit_verified_slot<S: InstallStore>(
@@ -267,8 +275,10 @@ fn commit_verified_slot<S: InstallStore>(
     installed: &(String, String),
     journal: &Journal,
     target: &str,
+    target_sha256: &str,
 ) -> Result<(), ApplyError> {
     let mut next = journal.clone();
+    next.clean_shutdown = false;
     next.pending = Some(Pending {
         target: target.to_owned(),
         previous: installed.0.clone(),
@@ -282,6 +292,9 @@ fn commit_verified_slot<S: InstallStore>(
         // durability step failed. The next launch reconciles the recorded target with reality.
         return Err(err.into());
     }
+    if store.installed_identity()? != Some((target.to_owned(), target_sha256.to_owned())) {
+        return Err(ApplyError::InstalledMismatch);
+    }
     Ok(())
 }
 
@@ -293,6 +306,8 @@ pub enum LaunchOutcome {
     /// The pending update never reached the commit. The installed build is unchanged and the
     /// pending record was cleared.
     AbandonedUpdate { target: String },
+    /// The target is committed to the store but the previous build is still running.
+    Staged { target: String },
     /// The target is running without a healthy marker so far. Count recorded.
     HealthCheckPending {
         target: String,
@@ -313,12 +328,29 @@ pub fn on_launch<S: InstallStore>(
         return Ok(LaunchOutcome::Settled);
     };
 
+    let installed = store
+        .installed_identity()?
+        .ok_or(ApplyError::NoInstalledArtifact)?;
     if running != pending.target {
+        if running != pending.previous {
+            return Err(ApplyError::InstalledMismatch);
+        }
+        if installed.0 == pending.target {
+            return Ok(LaunchOutcome::Staged {
+                target: pending.target,
+            });
+        }
+        if installed != (pending.previous.clone(), pending.previous_sha256.clone()) {
+            return Err(ApplyError::InstalledMismatch);
+        }
         journal.pending = None;
         store.set_journal(journal)?;
         return Ok(LaunchOutcome::AbandonedUpdate {
             target: pending.target,
         });
+    }
+    if installed.0 != pending.target {
+        return Err(ApplyError::InstalledMismatch);
     }
 
     // A launch only counts as a failed health check when the previous launch neither wrote the
@@ -376,6 +408,13 @@ pub fn mark_healthy<S: InstallStore>(store: &mut S, running: &str) -> Result<boo
     if running != pending.target {
         return Ok(false);
     }
+    if pending.failed_launches == 0
+        || store
+            .installed_identity()?
+            .is_none_or(|slot| slot.0 != pending.target)
+    {
+        return Ok(false);
+    }
     journal.pending = None;
     journal.healthy = Some(pending.target);
     store.set_journal(journal)?;
@@ -402,6 +441,9 @@ pub fn rollback<S: InstallStore>(store: &mut S) -> Result<(), ApplyError> {
     }
 
     store.swap_with_previous()?;
+    if store.installed_identity()? != Some(previous) {
+        return Err(ApplyError::PreviousMismatch);
+    }
 
     journal.pending = None;
     if !journal.failed_targets.contains(&pending.target) {
@@ -439,6 +481,8 @@ pub mod memory {
         SetJournal,
         Commit,
         SwapPrevious,
+        /// Simulate a successful swap that wrote incorrect bytes.
+        CorruptSwap,
         DropPrevious,
     }
 
@@ -559,6 +603,14 @@ pub mod memory {
             };
             self.writes += 1;
             self.installed = Some(previous);
+            if self.fail_on.contains(&Op::CorruptSwap)
+                && let Some(byte) = self
+                    .installed
+                    .as_mut()
+                    .and_then(|slot| slot.bytes.first_mut())
+            {
+                *byte ^= 0xff;
+            }
             Ok(())
         }
 

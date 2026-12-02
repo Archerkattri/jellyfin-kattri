@@ -174,6 +174,9 @@ pub(super) fn playback_page(ui: &mut Ui, app: &mut KattriApp, colors: Palette) {
                 .text(ui_text(ids::SETTINGS_MEDIA_DEFAULT_SPEED)),
         );
         ui.add(
+            egui::Slider::new(&mut playback.seek_step_seconds, 1..=120).text("Seek step (seconds)"),
+        );
+        ui.add(
             egui::Slider::new(&mut playback.cache_mb, CACHE_MB_MIN..=CACHE_MB_MAX)
                 .text(ui_text(ids::SETTINGS_MEDIA_CACHE_READ)),
         );

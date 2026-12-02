@@ -67,7 +67,7 @@
   </screenshots>
 
   <releases>
-    <release version="1.0.3" date="2026-11-26">
+    <release version="1.0.3" date="2026-12-01">
       <description>
         <p>Local playlist management, a manual release-metadata check, updater download hardening, poster-card library and search layouts, and a wide two-pane Settings page.</p>
       </description>

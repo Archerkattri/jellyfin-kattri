@@ -118,9 +118,92 @@ impl SubtitleReplaceMachine {
     }
 }
 
+/// One in-flight quality (bitrate cap) replacement.
+///
+/// A quality change needs a fresh PlaybackInfo negotiation, unlike a subtitle
+/// switch which reuses the cached source. The pending record carries the cap and
+/// the position/pause snapshot needed to rebuild the stream without losing the
+/// viewer's place.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct PendingQualityChange {
+    pub request_id: u64,
+    pub playback_generation: u64,
+    pub item_id: String,
+    /// Requested cap in bits per second; `None` restores original quality.
+    pub bitrate_cap: Option<u64>,
+    pub position_ticks: i64,
+    pub was_paused: bool,
+    /// True when this change restores the cap that was in effect before a failure.
+    pub rollback: bool,
+}
+
+/// Owns the in-flight quality change. A newer request supersedes an older one;
+/// results for another request, generation or item are stale.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct QualityChangeMachine {
+    pending: Option<PendingQualityChange>,
+}
+
+impl QualityChangeMachine {
+    pub const fn new() -> Self {
+        Self { pending: None }
+    }
+
+    pub fn prepare(&mut self, pending: PendingQualityChange) {
+        self.pending = Some(pending);
+    }
+
+    pub fn pending(&self) -> Option<&PendingQualityChange> {
+        self.pending.as_ref()
+    }
+
+    pub fn take_pending(&mut self) -> Option<PendingQualityChange> {
+        self.pending.take()
+    }
+
+    pub fn clear_pending(&mut self) {
+        self.pending = None;
+    }
+
+    pub fn is_pending(&self) -> bool {
+        self.pending.is_some()
+    }
+
+    /// Whether `request_id` names the pending change for this generation and item.
+    pub fn pending_matches(
+        &self,
+        request_id: u64,
+        playback_generation: u64,
+        item_id: &str,
+    ) -> bool {
+        self.pending.as_ref().is_some_and(|pending| {
+            pending.request_id == request_id
+                && pending.playback_generation == playback_generation
+                && pending.item_id == item_id
+        })
+    }
+
+    /// Drop a pending change that belongs to `playback_generation`.
+    pub fn reset_for_generation(&mut self, playback_generation: u64) {
+        if self
+            .pending
+            .as_ref()
+            .is_some_and(|pending| pending.playback_generation == playback_generation)
+        {
+            self.pending = None;
+        }
+    }
+
+    pub fn reset(&mut self) {
+        self.pending = None;
+    }
+}
+
 #[cfg(test)]
 mod tests {
-    use super::{PendingReplacement, SubtitleReplaceMachine};
+    use super::{
+        PendingQualityChange, PendingReplacement, QualityChangeMachine, SubtitleReplaceMachine,
+    };
 
     fn pending(request_id: u64, generation: u64) -> PendingReplacement {
         PendingReplacement {
@@ -225,5 +308,50 @@ mod tests {
             Some(2),
             "a failure for another generation is not cleared by a later handoff"
         );
+    }
+
+    fn quality(request_id: u64, generation: u64) -> PendingQualityChange {
+        PendingQualityChange {
+            request_id,
+            playback_generation: generation,
+            item_id: "movie".into(),
+            bitrate_cap: Some(20_000_000),
+            position_ticks: 600_000_000,
+            was_paused: false,
+            rollback: false,
+        }
+    }
+
+    #[test]
+    fn quality_change_matches_only_its_own_attempt() {
+        let mut machine = QualityChangeMachine::new();
+        assert!(!machine.is_pending());
+        machine.prepare(quality(7, 3));
+        assert!(machine.pending_matches(7, 3, "movie"));
+        assert!(!machine.pending_matches(8, 3, "movie"), "wrong request");
+        assert!(!machine.pending_matches(7, 4, "movie"), "wrong generation");
+        assert!(!machine.pending_matches(7, 3, "other"), "wrong item");
+    }
+
+    #[test]
+    fn a_newer_quality_change_supersedes_the_old_one() {
+        let mut machine = QualityChangeMachine::new();
+        machine.prepare(quality(7, 3));
+        machine.prepare(quality(8, 3));
+        assert!(machine.pending_matches(8, 3, "movie"));
+        assert!(!machine.pending_matches(7, 3, "movie"));
+    }
+
+    #[test]
+    fn stale_quality_generation_is_dropped_but_a_newer_one_survives() {
+        let mut machine = QualityChangeMachine::new();
+        machine.prepare(quality(7, 3));
+        machine.reset_for_generation(4);
+        assert!(
+            machine.is_pending(),
+            "a different generation must not clear this change"
+        );
+        machine.reset_for_generation(3);
+        assert!(!machine.is_pending());
     }
 }

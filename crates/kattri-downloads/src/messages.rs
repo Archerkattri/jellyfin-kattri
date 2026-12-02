@@ -69,6 +69,89 @@ pub const fn transition_message(error: DownloadTransitionError) -> &'static str 
     }
 }
 
+/// Stable machine-independent code for a failure reason. Stored in the job list so an
+/// exact failure reason survives a restart. The code never carries a URL, header or token.
+pub fn failure_code(reason: &FailureReason) -> String {
+    match reason {
+        FailureReason::Model(error) => match error {
+            DownloadTransitionError::InvalidTransition { .. } => "model.invalid_transition".into(),
+            DownloadTransitionError::InvalidContentRange => "model.invalid_content_range".into(),
+            DownloadTransitionError::RangeOffsetMismatch { .. } => {
+                "model.range_offset_mismatch".into()
+            }
+            DownloadTransitionError::ValidatorMismatch => "model.validator_mismatch".into(),
+            DownloadTransitionError::MissingTrustedValidator => {
+                "model.missing_trusted_validator".into()
+            }
+            DownloadTransitionError::TotalLengthMismatch { .. } => {
+                "model.total_length_mismatch".into()
+            }
+            DownloadTransitionError::ArithmeticOverflow => "model.arithmetic_overflow".into(),
+            DownloadTransitionError::ExceedsExpectedLength { .. } => {
+                "model.exceeds_expected_length".into()
+            }
+            DownloadTransitionError::ExceedsResponseRange { .. } => {
+                "model.exceeds_response_range".into()
+            }
+            DownloadTransitionError::IncompleteDownload => "model.incomplete_download".into(),
+        },
+        FailureReason::InsecureRemoteTransport => "insecure_remote_transport".into(),
+        FailureReason::Http(status) => format!("http:{status}"),
+        FailureReason::DiskFull => "disk_full".into(),
+        FailureReason::Storage => "storage".into(),
+        FailureReason::NetworkExhausted => "network_exhausted".into(),
+        FailureReason::InvalidState => "invalid_state".into(),
+        FailureReason::ChecksumMismatch => "checksum_mismatch".into(),
+        FailureReason::RedirectRefused => "redirect_refused".into(),
+    }
+}
+
+/// Rebuilds a failure reason from a stored code. Unknown codes stay `None`, so a future
+/// code never breaks an older list. No URL, header or token is stored or rebuilt.
+pub fn failure_from_code(code: &str) -> Option<FailureReason> {
+    use kattri_client_core::downloads::DownloadState;
+
+    let model = |error| Some(FailureReason::Model(error));
+    Some(match code {
+        "model.invalid_transition" => model(DownloadTransitionError::InvalidTransition {
+            from: DownloadState::Queued,
+            to: DownloadState::Failed,
+        })?,
+        "model.invalid_content_range" => model(DownloadTransitionError::InvalidContentRange)?,
+        "model.range_offset_mismatch" => model(DownloadTransitionError::RangeOffsetMismatch {
+            expected: 0,
+            actual: 0,
+        })?,
+        "model.validator_mismatch" => model(DownloadTransitionError::ValidatorMismatch)?,
+        "model.missing_trusted_validator" => {
+            model(DownloadTransitionError::MissingTrustedValidator)?
+        }
+        "model.total_length_mismatch" => model(DownloadTransitionError::TotalLengthMismatch {
+            expected: 0,
+            actual: 0,
+        })?,
+        "model.arithmetic_overflow" => model(DownloadTransitionError::ArithmeticOverflow)?,
+        "model.exceeds_expected_length" => model(DownloadTransitionError::ExceedsExpectedLength {
+            expected: 0,
+            actual: 0,
+        })?,
+        "model.exceeds_response_range" => model(DownloadTransitionError::ExceedsResponseRange {
+            end_exclusive: 0,
+            actual: 0,
+        })?,
+        "model.incomplete_download" => model(DownloadTransitionError::IncompleteDownload)?,
+        "insecure_remote_transport" => FailureReason::InsecureRemoteTransport,
+        "disk_full" => FailureReason::DiskFull,
+        "storage" => FailureReason::Storage,
+        "network_exhausted" => FailureReason::NetworkExhausted,
+        "invalid_state" => FailureReason::InvalidState,
+        "checksum_mismatch" => FailureReason::ChecksumMismatch,
+        "redirect_refused" => FailureReason::RedirectRefused,
+        other if other.starts_with("http:") => FailureReason::Http(other[5..].parse::<u16>().ok()?),
+        _ => return None,
+    })
+}
+
 /// Message for a failed download.
 pub fn failure_message(reason: &FailureReason) -> &'static str {
     match reason {
@@ -128,6 +211,36 @@ mod tests {
         for error in all {
             let text = transition_message(error);
             assert!(!text.is_empty(), "{error:?} has no message");
+        }
+    }
+
+    #[test]
+    fn every_failure_code_round_trips_to_the_same_message() {
+        use crate::driver::FailureReason;
+        let reasons = [
+            FailureReason::Model(DownloadTransitionError::InvalidContentRange),
+            FailureReason::Model(DownloadTransitionError::IncompleteDownload),
+            FailureReason::InsecureRemoteTransport,
+            FailureReason::Http(503),
+            FailureReason::DiskFull,
+            FailureReason::Storage,
+            FailureReason::NetworkExhausted,
+            FailureReason::InvalidState,
+            FailureReason::ChecksumMismatch,
+            FailureReason::RedirectRefused,
+        ];
+        for reason in reasons {
+            let code = failure_code(&reason);
+            let restored = failure_from_code(&code).expect("every code is restorable");
+            assert_eq!(
+                failure_message(&restored),
+                failure_message(&reason),
+                "{code}"
+            );
+        }
+        assert_eq!(failure_from_code("unknown"), None);
+        for forbidden in ["://", "token", "api_key"] {
+            assert!(!failure_code(&FailureReason::Http(500)).contains(forbidden));
         }
     }
 

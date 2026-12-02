@@ -195,6 +195,8 @@ fn preserve_unknown_fields(table: &mut toml::Table) {
                 "home_collections",
                 "home_section_order",
                 "screensaver_idle_seconds",
+                "home_hero_auto_rotate",
+                "home_hero_rotation_seconds",
             ][..],
         ),
         (
@@ -203,6 +205,7 @@ fn preserve_unknown_fields(table: &mut toml::Table) {
                 "sync_mode",
                 "frame_drop",
                 "default_speed",
+                "seek_step_seconds",
                 "cache_mb",
                 "demuxer_backbuffer_mb",
                 "demuxer_readahead_secs",
@@ -494,6 +497,7 @@ mod tests {
         s.playback.sync_mode = SyncMode::Audio;
         s.playback.frame_drop = false;
         s.playback.default_speed = 1.5;
+        s.playback.seek_step_seconds = 25;
         s.playback.cache_mb = 128;
         s.playback.demuxer_backbuffer_mb = 100;
         s.playback.demuxer_readahead_secs = 12;

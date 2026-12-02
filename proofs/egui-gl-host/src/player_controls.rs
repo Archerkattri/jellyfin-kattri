@@ -98,6 +98,7 @@ pub struct PlayerControlsView<'a> {
     /// Whether there is a loaded item the Stop control can stop.
     pub stop_enabled: bool,
     /// Whether Previous has somewhere to go: the music queue, or an earlier episode.
+    pub seek_step_seconds: i64,
     pub previous_track_enabled: bool,
     /// Whether Next has somewhere to go: the music queue, or a later episode.
     pub next_track_enabled: bool,
@@ -106,7 +107,7 @@ pub struct PlayerControlsView<'a> {
     /// Secondary subtitle choices from `secondary_candidates`. Empty hides the selector.
     pub secondary_subtitles: &'a [SecondarySubtitleChoice],
     /// The mpv track id now set as secondary, or `None` when the secondary is off.
-    pub secondary_selected: Option<i64>,
+    pub secondary_selected: Option<Option<i64>>,
     /// Whether the window is in picture-in-picture now (M2-12). The button then leaves it.
     pub pip_active: bool,
     /// Whether picture-in-picture can be entered: a video is loaded and its renderer is ready.
@@ -130,6 +131,10 @@ pub struct PlayerControlsView<'a> {
     pub subtitle_tracks: Option<&'a [TrackChoice<TrackSelection>]>,
     /// Jellyfin source subtitles for an active server-burned transcode.
     pub burn_in_subtitle_tracks: Option<&'a [TrackChoice<Option<i32>>]>,
+    /// Explicit bitrate cap in bits per second; `None` is original quality.
+    pub quality_cap_bps: Option<u64>,
+    /// Whether a quality change can be requested (a server video is active, no other handoff).
+    pub quality_enabled: bool,
     /// Opacity of the whole chrome, from the host's OSD fade. Tests draw at full opacity.
     pub opacity: f32,
 }
@@ -208,10 +213,13 @@ pub enum PlayerControlAction {
     SelectSecondarySubtitle(Option<i64>),
     /// Set the primary audio track from the Audio popover.
     SelectAudioTrack(TrackSelection),
+    RestoreDefaultAudio,
     /// Set the primary subtitle track from the Subtitles popover.
     SelectSubtitleTrack(TrackSelection),
     /// Re-negotiate the active transcode with this Jellyfin subtitle stream index, or turn it off.
     SelectBurnInSubtitle(Option<i32>),
+    /// Request an explicit bitrate cap; `None` restores original quality.
+    SelectQuality(Option<u64>),
     /// Show or hide the existing media-info panel.
     ToggleMediaInfo,
     /// Enter or leave picture-in-picture (M2-12).
@@ -273,6 +281,8 @@ enum ControlId {
     SeekBar,
     PlayPause,
     PreviousTrack,
+    ChapterPrevious,
+    ChapterNext,
     NextTrack,
     Stop,
     SeekBackward,
@@ -764,6 +774,15 @@ pub fn draw_pip_overlay(
 /// Draw the top overlay: a back chevron, the title block, and the compact Media info action. The
 /// host paints [`paint_top_scrim`] behind this, and the whole row hides with the bottom controls.
 pub fn draw_top_chrome_outcome(ui: &mut egui::Ui, view: TopChromeView<'_>) -> TopChromeOutcome {
+    draw_top_chrome_with_chapters(ui, view, &[], Duration::ZERO)
+}
+
+pub fn draw_top_chrome_with_chapters(
+    ui: &mut egui::Ui,
+    view: TopChromeView<'_>,
+    _chapters: &[ChapterChoice],
+    _position: Duration,
+) -> TopChromeOutcome {
     let _ = view.media_info_open;
     let opacity = view.opacity.clamp(0.0, 1.0);
     let mut action = TopChromeAction::None;
@@ -797,7 +816,11 @@ pub fn draw_top_chrome_outcome(ui: &mut egui::Ui, view: TopChromeView<'_>) -> To
                         |ui| {
                             ui.set_max_width(title_width);
                             let title = view.title.map(str::trim).filter(|t| !t.is_empty());
-                            let subtitle = view.subtitle.map(str::trim).filter(|t| !t.is_empty());
+                            let subtitle = view
+                                .subtitle
+                                .map(str::trim)
+                                .filter(|t| !t.is_empty())
+                                .or(None);
                             match (title, subtitle) {
                                 (Some(title), None) => {
                                     ui.add(
@@ -1089,6 +1112,25 @@ fn draw_controls(
     let opacity = view.opacity.clamp(0.0, 1.0);
     let seek_available = view.seek_enabled && view.duration.is_some_and(|d| !d.is_zero());
     let mut actions = keyboard_seek_actions(ui.ctx(), seek_available);
+    if let Some(volume) = view.volume_percent
+        && !ui.ctx().egui_wants_keyboard_input()
+        && !egui::Popup::is_any_open(ui.ctx())
+        && let Some(delta) = ui.input_mut(|input| {
+            if input.consume_key(egui::Modifiers::NONE, egui::Key::ArrowUp) {
+                Some(5.0)
+            } else if input.consume_key(egui::Modifiers::NONE, egui::Key::ArrowDown) {
+                Some(-5.0)
+            } else {
+                None
+            }
+        })
+    {
+        actions.push(PlayerControlAction::SetVolume(
+            (volume + delta)
+                .clamp(0.0, f64::from(view.volume_max_percent))
+                .round() as u32,
+        ));
+    }
 
     // The automatic switch is checked first inside `pick`. It records the skip, so the same
     // segment is not seeked to again. Otherwise the button is offered for this frame.
@@ -1171,6 +1213,53 @@ fn draw_controls(
             ui.horizontal(|ui| {
                 ui.spacing_mut().item_spacing = egui::vec2(spacing, 4.0);
 
+                if !layout.tiny
+                    && view.previous_track_enabled
+                    && icon_button(
+                        ui,
+                        OsdIcon::PreviousItem,
+                        "Previous (a track restarts after 3 seconds)",
+                        true,
+                        opacity,
+                        |rect| observe(ControlId::PreviousTrack, rect),
+                    )
+                    .clicked()
+                {
+                    actions.push(PlayerControlAction::PreviousTrack);
+                }
+
+                if !layout.tiny
+                    && seek_available
+                    && !view.chapters.is_empty()
+                    && icon_button(
+                        ui,
+                        OsdIcon::Back,
+                        "Previous chapter",
+                        view.chapters.iter().any(|chapter| {
+                            chapter.time.saturating_add(Duration::from_millis(500)) < view.position
+                        }),
+                        opacity,
+                        |rect| observe(ControlId::ChapterPrevious, rect),
+                    )
+                    .clicked()
+                {
+                    actions.push(PlayerControlAction::StepChapter { forward: false });
+                }
+
+                if !layout.tiny
+                    && icon_button(
+                        ui,
+                        OsdIcon::Rewind,
+                        &format!("Seek backward {} seconds", view.seek_step_seconds),
+                        seek_available,
+                        opacity,
+                        |rect| observe(ControlId::SeekBackward, rect),
+                    )
+                    .clicked()
+                {
+                    actions.push(PlayerControlAction::SeekRelative(-view.seek_step_seconds));
+                }
+
                 let (play_icon, play_accessible) = transport_icon(view.paused);
                 if primary_icon_button(
                     ui,
@@ -1189,44 +1278,33 @@ fn draw_controls(
                 if !layout.tiny
                     && icon_button(
                         ui,
-                        OsdIcon::Rewind,
-                        "Seek backward 10 seconds",
-                        seek_available,
-                        opacity,
-                        |rect| observe(ControlId::SeekBackward, rect),
-                    )
-                    .clicked()
-                {
-                    actions.push(PlayerControlAction::SeekRelative(-10));
-                }
-
-                if !layout.tiny
-                    && icon_button(
-                        ui,
                         OsdIcon::Forward,
-                        "Seek forward 10 seconds",
+                        &format!("Seek forward {} seconds", view.seek_step_seconds),
                         seek_available,
                         opacity,
                         |rect| observe(ControlId::SeekForward, rect),
                     )
                     .clicked()
                 {
-                    actions.push(PlayerControlAction::SeekRelative(10));
+                    actions.push(PlayerControlAction::SeekRelative(view.seek_step_seconds));
                 }
 
                 if !layout.tiny
-                    && view.previous_track_enabled
+                    && seek_available
+                    && !view.chapters.is_empty()
                     && icon_button(
                         ui,
-                        OsdIcon::PreviousItem,
-                        "Previous (a track restarts after 3 seconds)",
-                        true,
+                        OsdIcon::ChapterForward,
+                        "Next chapter",
+                        view.chapters
+                            .iter()
+                            .any(|chapter| chapter.time > view.position),
                         opacity,
-                        |rect| observe(ControlId::PreviousTrack, rect),
+                        |rect| observe(ControlId::ChapterNext, rect),
                     )
                     .clicked()
                 {
-                    actions.push(PlayerControlAction::PreviousTrack);
+                    actions.push(PlayerControlAction::StepChapter { forward: true });
                 }
 
                 if !layout.tiny
@@ -1289,6 +1367,15 @@ fn draw_controls(
                     ui.add_space(4.0);
                     draw_time_label(ui, &format_time(elapsed), opacity, true);
                     draw_time_label(ui, &format!("/ {}", format_time(total)), opacity, false);
+                    if ui.available_width() >= 350.0
+                        && let Some(finish) = estimated_finish_time(
+                            elapsed,
+                            total,
+                            view.speed_multiplier.unwrap_or(1.0),
+                        )
+                    {
+                        draw_time_label(ui, &finish, opacity, false);
+                    }
                 }
 
                 if let Some(decision) = offered.as_ref() {
@@ -1668,6 +1755,18 @@ fn audio_popover_contents(
     opacity: f32,
 ) -> Option<PlayerControlAction> {
     settings_heading(ui, "Audio", opacity);
+    let restore = settings_row(
+        ui,
+        "Restore sound on default device",
+        false,
+        true,
+        opacity,
+        false,
+    )
+    .then_some(PlayerControlAction::RestoreDefaultAudio);
+    if restore.is_some() {
+        return restore;
+    }
     let Some(tracks) = view.audio_tracks else {
         settings_disabled_note(ui, "Audio track", "Loading audio tracks…", opacity, opening);
         return None;
@@ -1699,6 +1798,10 @@ fn audio_popover_contents(
         first_row = false;
     }
     chosen
+}
+
+fn secondary_choice_selected(observed: Option<Option<i64>>, choice: Option<i64>) -> bool {
+    observed == Some(choice)
 }
 
 fn subtitles_popover_contents(
@@ -1767,7 +1870,7 @@ fn subtitles_popover_contents(
         if settings_row(
             ui,
             "Off",
-            view.secondary_selected.is_none(),
+            secondary_choice_selected(view.secondary_selected, None),
             true,
             opacity,
             opening && first_row,
@@ -1776,7 +1879,7 @@ fn subtitles_popover_contents(
         }
         first_row = false;
         for choice in view.secondary_subtitles {
-            let selected = Some(choice.track) == view.secondary_selected;
+            let selected = secondary_choice_selected(view.secondary_selected, Some(choice.track));
             if settings_row(
                 ui,
                 &choice.title,
@@ -1802,14 +1905,58 @@ fn subtitles_popover_contents(
     chosen
 }
 
+/// Explicit bitrate choices offered in the player's Video popover. `None` is the
+/// server's original quality; no cap is applied by default.
+pub const QUALITY_CHOICES: [Option<u64>; 7] = [
+    None,
+    Some(4_000_000),
+    Some(8_000_000),
+    Some(12_000_000),
+    Some(20_000_000),
+    Some(40_000_000),
+    Some(80_000_000),
+];
+
+/// Human-readable label for one quality choice.
+pub fn quality_label(cap: Option<u64>) -> &'static str {
+    match cap {
+        None => "Original",
+        Some(4_000_000) => "4 Mbps",
+        Some(8_000_000) => "8 Mbps",
+        Some(12_000_000) => "12 Mbps",
+        Some(20_000_000) => "20 Mbps",
+        Some(40_000_000) => "40 Mbps",
+        Some(80_000_000) => "80 Mbps",
+        Some(_) => "Custom",
+    }
+}
+
 fn video_popover_contents(
     ui: &mut egui::Ui,
     view: &PlayerControlsView<'_>,
     opening: bool,
     opacity: f32,
 ) -> Option<PlayerControlAction> {
-    settings_heading(ui, "Aspect ratio", opacity);
+    settings_heading(ui, "Quality", opacity);
     let mut chosen = None;
+    let mut first_row = true;
+    for cap in QUALITY_CHOICES {
+        let selected = view.quality_cap_bps == cap;
+        if settings_row(
+            ui,
+            quality_label(cap),
+            selected,
+            view.quality_enabled,
+            opacity,
+            opening && first_row,
+        ) {
+            chosen = Some(PlayerControlAction::SelectQuality(cap));
+        }
+        first_row = false;
+    }
+    ui.add_space(4.0);
+    ui.separator();
+    settings_heading(ui, "Aspect ratio", opacity);
     let mut first_row = true;
     for mode in [
         AspectMode::Normal,
@@ -1853,24 +2000,24 @@ fn settings_playback_rows(
         if seek_available {
             if settings_row(
                 ui,
-                "Seek backward 10 seconds",
+                &format!("Seek backward {} seconds", view.seek_step_seconds),
                 false,
                 true,
                 opacity,
                 opening && *first_row,
             ) {
-                *chosen = Some(PlayerControlAction::SeekRelative(-10));
+                *chosen = Some(PlayerControlAction::SeekRelative(-view.seek_step_seconds));
             }
             *first_row = false;
             if settings_row(
                 ui,
-                "Seek forward 10 seconds",
+                &format!("Seek forward {} seconds", view.seek_step_seconds),
                 false,
                 true,
                 opacity,
                 opening && *first_row,
             ) {
-                *chosen = Some(PlayerControlAction::SeekRelative(10));
+                *chosen = Some(PlayerControlAction::SeekRelative(view.seek_step_seconds));
             }
             *first_row = false;
         }
@@ -2705,6 +2852,18 @@ fn ellipsized_label(
     format!("{}…", label.chars().take(low).collect::<String>())
 }
 
+fn estimated_finish_time(elapsed: Duration, total: Duration, speed: f64) -> Option<String> {
+    use chrono::{Local, TimeDelta, Utc};
+    let seconds = (total.saturating_sub(elapsed).as_secs_f64() / speed).ceil();
+    if !seconds.is_finite() || !(0.0..=i32::MAX as f64).contains(&seconds) {
+        return None;
+    }
+    let finish = Utc::now()
+        .checked_add_signed(TimeDelta::seconds(seconds as i64))?
+        .with_timezone(&Local);
+    Some(format!("Ends {}", finish.format("%-I:%M %p")))
+}
+
 fn format_time(time: Duration) -> String {
     let total_seconds = time.as_secs();
     let hours = total_seconds / 3600;
@@ -2749,6 +2908,14 @@ mod tests {
         track_section_inner,
     };
     use crate::player_icons::OsdIcon;
+
+    #[test]
+    fn unknown_secondary_does_not_highlight_off() {
+        assert!(!super::secondary_choice_selected(None, None));
+        assert!(!super::secondary_choice_selected(None, Some(3)));
+        assert!(super::secondary_choice_selected(Some(None), None));
+        assert!(super::secondary_choice_selected(Some(Some(3)), Some(3)));
+    }
 
     #[test]
     fn a_gamepad_drives_the_player_while_a_video_fills_the_window() {
@@ -2799,6 +2966,7 @@ mod tests {
             aspect_label: "Normal",
             seek_enabled: true,
             stop_enabled: true,
+            seek_step_seconds: 10,
             previous_track_enabled: true,
             next_track_enabled: true,
             chapters,
@@ -2814,6 +2982,8 @@ mod tests {
             audio_tracks: None,
             subtitle_tracks: None,
             burn_in_subtitle_tracks: None,
+            quality_cap_bps: None,
+            quality_enabled: false,
             opacity: 1.0,
         }
     }
@@ -4480,12 +4650,14 @@ mod tests {
 
     /// Every control in single-row widget allocation order, with the skip button offered (position
     /// 20 s is inside the intro) and right-aligned menus added right-to-left.
-    const DRAW_ORDER: [ControlId; 16] = [
+    const DRAW_ORDER: [ControlId; 18] = [
         ControlId::SeekBar,
-        ControlId::PlayPause,
-        ControlId::SeekBackward,
-        ControlId::SeekForward,
         ControlId::PreviousTrack,
+        ControlId::ChapterPrevious,
+        ControlId::SeekBackward,
+        ControlId::PlayPause,
+        ControlId::SeekForward,
+        ControlId::ChapterNext,
         ControlId::NextTrack,
         ControlId::Stop,
         ControlId::MuteToggle,
@@ -4499,28 +4671,27 @@ mod tests {
         ControlId::SpeedMenu,
     ];
 
-    /// The position in `DRAW_ORDER`. Matching every variant means a new control fails to compile
-    /// here until it is given a place, and the walk test then has to include it.
     fn draw_index(id: ControlId) -> usize {
         match id {
             ControlId::SeekBar => 0,
-            ControlId::PlayPause => 1,
-            ControlId::SeekBackward => 2,
-            ControlId::SeekForward => 3,
-            ControlId::PreviousTrack => 4,
-            ControlId::NextTrack => 5,
-            ControlId::Stop => 6,
-            ControlId::MuteToggle => 7,
-            ControlId::VolumeSlider => 8,
-            ControlId::SkipSegment => 9,
-            ControlId::Fullscreen => 10,
-            ControlId::PipToggle => 11,
-            ControlId::VideoMenu => 12,
-            ControlId::SubtitlesMenu => 13,
-            ControlId::AudioMenu => 14,
-            ControlId::SpeedMenu => 15,
-            // More follows Speed when a narrow row needs playback overflow.
-            ControlId::PlaybackMenu => 16,
+            ControlId::PreviousTrack => 1,
+            ControlId::ChapterPrevious => 2,
+            ControlId::SeekBackward => 3,
+            ControlId::PlayPause => 4,
+            ControlId::SeekForward => 5,
+            ControlId::ChapterNext => 6,
+            ControlId::NextTrack => 7,
+            ControlId::Stop => 8,
+            ControlId::MuteToggle => 9,
+            ControlId::VolumeSlider => 10,
+            ControlId::SkipSegment => 11,
+            ControlId::Fullscreen => 12,
+            ControlId::PipToggle => 13,
+            ControlId::VideoMenu => 14,
+            ControlId::SubtitlesMenu => 15,
+            ControlId::AudioMenu => 16,
+            ControlId::SpeedMenu => 17,
+            ControlId::PlaybackMenu => 18,
         }
     }
 
@@ -4624,11 +4795,18 @@ mod tests {
             assert_eq!(draw_index(*id), index, "{id:?} is listed at its draw index");
         }
 
-        let chapters = [ChapterChoice {
-            index: 0,
-            title: "Opening".into(),
-            time: Duration::ZERO,
-        }];
+        let chapters = [
+            ChapterChoice {
+                index: 0,
+                title: "Opening".into(),
+                time: Duration::ZERO,
+            },
+            ChapterChoice {
+                index: 1,
+                title: "Later".into(),
+                time: Duration::from_secs(60),
+            },
+        ];
         let secondary = [SecondarySubtitleChoice {
             track: 3,
             title: "English".into(),
@@ -4895,7 +5073,10 @@ mod tests {
 
     #[test]
     fn dpad_navigation_moves_focus_and_south_activates_the_focused_control() {
-        let state = keyboard_view(&[], &[]);
+        let state = PlayerControlsView {
+            seek_step_seconds: 25,
+            ..keyboard_view(&[], &[])
+        };
         let context = Context::default();
         assert!(tab_to(&context, state, ControlId::PlayPause));
         let before = overlay_frame(&context, RawInput::default(), state);
@@ -4907,14 +5088,14 @@ mod tests {
         let moved = overlay_frame(&context, key_press(egui::Key::ArrowRight), state);
         assert_eq!(
             focused_control(&context, &moved.rects),
-            Some(ControlId::SeekBackward)
+            Some(ControlId::SeekForward)
         );
 
         let selected = overlay_frame(&context, key_press(egui::Key::Enter), state);
         assert!(
             selected
                 .actions
-                .contains(&PlayerControlAction::SeekRelative(-10))
+                .contains(&PlayerControlAction::SeekRelative(25))
         );
     }
 

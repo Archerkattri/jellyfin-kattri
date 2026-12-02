@@ -99,15 +99,15 @@ used.
 
 Download the installer for your platform from the
 [releases page](https://github.com/Archerkattri/jellyfin-kattri/releases). The current
-release is **v1.0.1**.
+release is **v1.0.3**.
 
 | Platform | Download | Notes |
 | --- | --- | --- |
-| Windows x64 | `JellyfinKattri-1.0.1-x64.msi`, `JellyfinKattri-1.0.1-x64-portable.zip` | libmpv is bundled |
-| Windows ARM64 | `JellyfinKattri-1.0.1-arm64.msi`, `JellyfinKattri-1.0.1-arm64-portable.zip` | libmpv is bundled |
-| Windows (universal) | `JellyfinKattri-1.0.1-universal.msi` | One installer carries x64 and ARM64 payloads |
-| macOS (universal) | `kattri-1.0.1-macos-universal.dmg`, `JellyfinKattri-1.0.1.pkg` | Universal arm64 + x86_64 app; ad-hoc signed, not notarized |
-| Linux x64 | `kattri_1.0.1-1_amd64.deb`, `kattri-1.0.1-1.x86_64.rpm`, `kattri-1.0.1-linux-x64.AppImage`, `kattri-1.0.1-linux-x64.flatpak`, `JellyfinKattri-1.0.1-linux.run` | The deb/rpm, AppImage, Flatpak and `.run` include libmpv; distro-native dependencies are declared by the deb/rpm |
+| Windows x64 | `JellyfinKattri-1.0.3-x64.msi`, `JellyfinKattri-1.0.3-x64-portable.zip` | libmpv is bundled |
+| Windows ARM64 | `JellyfinKattri-1.0.3-arm64.msi`, `JellyfinKattri-1.0.3-arm64-portable.zip` | libmpv is bundled |
+| Windows (universal) | `JellyfinKattri-1.0.3-universal.msi` | One installer carries x64 and ARM64 payloads |
+| macOS (universal) | `kattri-1.0.3-macos-universal.dmg`, `JellyfinKattri-1.0.3.pkg` | Universal arm64 + x86_64 app; ad-hoc signed, not notarized |
+| Linux x64 | `kattri_1.0.3-1_amd64.deb`, `kattri-1.0.3-1.x86_64.rpm`, `kattri-1.0.3-linux-x64.AppImage`, `kattri-1.0.3-linux-x64.flatpak`, `JellyfinKattri-1.0.3-linux.run` | The deb/rpm, AppImage, Flatpak and `.run` include libmpv; distro-native dependencies are declared by the deb/rpm |
 
 Linux ARM64 has CI build/test coverage but no published release package.
 
@@ -115,17 +115,17 @@ Verify downloaded files against checksum sidecars when they are published with t
 
 ```sh
 # Debian / Ubuntu
-sudo apt install ./kattri_1.0.1-1_amd64.deb
+sudo apt install ./kattri_1.0.3-1_amd64.deb
 
 # Fedora
-sudo dnf install ./kattri-1.0.1-1.x86_64.rpm
+sudo dnf install ./kattri-1.0.3-1.x86_64.rpm
 
 # AppImage, no install needed
-chmod +x kattri-1.0.1-linux-x64.AppImage
-./kattri-1.0.1-linux-x64.AppImage
+chmod +x kattri-1.0.3-linux-x64.AppImage
+./kattri-1.0.3-linux-x64.AppImage
 
 # Flatpak
-flatpak install --user --bundle kattri-1.0.1-linux-x64.flatpak
+flatpak install --user --bundle kattri-1.0.3-linux-x64.flatpak
 ```
 
 Windows SmartScreen and macOS Gatekeeper will warn because the packages are not
@@ -184,8 +184,8 @@ Every action can be rebound in Settings → Input. A gamepad can drive menus and
 
 ## Status and limitations
 
-Kattri 1.0.1 is the current release. The checked-in workflows target Windows x64/ARM64, macOS and Linux x64/ARM64. On this Windows
-x64 host, the November 24 local workspace gate recorded 3,142 tests passed, none failed, and 22
+Kattri 1.0.3 is the current release. The checked-in workflows target Windows x64/ARM64, macOS and Linux x64/ARM64. On this Windows
+x64 host, the December 1 local workspace gate recorded 3,246 tests passed, none failed, and 32
 ignored. It uses local fixtures and in-process test doubles, with no server required. This result
 covers the then-current development checkout, not a fresh CI pass on every target.
 

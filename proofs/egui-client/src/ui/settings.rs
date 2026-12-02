@@ -589,6 +589,9 @@ pub(super) fn finish_page(ui: &mut Ui, app: &mut KattriApp, colors: Palette, bef
     if let Some(notice) = app.settings.notice() {
         ui.add_space(12.0);
         ui.label(RichText::new(notice).size(12.0).color(colors.text));
+        if app.settings.can_retry_save() && ui.button("Retry save").clicked() {
+            app.settings.retry_save();
+        }
     }
 }
 
@@ -820,6 +823,25 @@ fn general_page(ui: &mut Ui, app: &mut KattriApp, colors: Palette) {
                 12.0,
             );
         }
+        ui.checkbox(
+            &mut general.home_hero_auto_rotate,
+            ui_text(ids::SETTINGS_GENERAL_HOME_HERO_AUTO_ROTATE),
+        );
+        ui.add(
+            egui::Slider::new(
+                &mut general.home_hero_rotation_seconds,
+                kattri_settings::schema::HOME_HERO_ROTATION_SECONDS_MIN
+                    ..=kattri_settings::schema::HOME_HERO_ROTATION_SECONDS_MAX,
+            )
+            .suffix(" s")
+            .text(ui_text(ids::SETTINGS_GENERAL_HOME_HERO_ROTATION_SECONDS)),
+        );
+        muted(
+            ui,
+            colors,
+            ui_text(ids::SETTINGS_GENERAL_HOME_HERO_ROTATION_HELP),
+            12.0,
+        );
         app.reduce_motion = general.reduce_motion;
         muted(ui, colors, ui_text(ids::SETTINGS_GENERAL_MOTION_HELP), 12.0);
         ui.add_space(8.0);

@@ -11,8 +11,9 @@ use std::time::Instant;
 
 use jellyfin_api::SessionAuthorization;
 use kattri_client_core::downloads::{DownloadJob, DownloadSnapshot, DownloadState, Validators};
+use kattri_downloads::driver::FailureReason;
 use kattri_downloads::manager::{DownloadManager, JobView, ManagerError};
-use kattri_downloads::messages::Notice;
+use kattri_downloads::messages::{Notice, failure_message};
 
 use super::{WorkerCommand, WorkerEvent};
 use crate::ui::downloads::{DownloadAction, DownloadIntent};
@@ -33,6 +34,8 @@ pub struct DownloadRow {
     /// A transfer thread owns the job. The page shows it as downloading and offers pause.
     pub running: bool,
     pub notice: Option<Notice>,
+    /// Exact reason a transfer failed, so the row can show it after a restart.
+    pub failure: Option<FailureReason>,
 }
 
 /// Download state the app keeps between worker events.
@@ -49,6 +52,12 @@ pub struct DownloadsState {
 impl DownloadsState {
     pub fn apply_rows(&mut self, rows: Vec<DownloadRow>) {
         self.rows = rows;
+        // A late background error is one-shot: keep it until an explicit user action
+        // clears it. An automatic refresh must not erase a just-delivered error.
+    }
+
+    /// Called only from an explicit user action, never from a refresh or tick.
+    pub fn clear_error(&mut self) {
         self.error = None;
     }
 
@@ -104,6 +113,7 @@ fn row_from_view(view: &JobView) -> DownloadRow {
         job: DownloadJob::from_snapshot(snapshot).unwrap_or_default(),
         running: view.running,
         notice: view.notice,
+        failure: view.failure,
     }
 }
 
@@ -111,6 +121,19 @@ pub(crate) fn list_event(manager: Option<&DownloadManager>) -> WorkerEvent {
     WorkerEvent::DownloadsUpdated {
         rows: manager.map(rows).unwrap_or_default(),
     }
+}
+
+/// Drains a transfer thread's late error into a `DownloadFailed` event. Called after a
+/// refresh so the error surfaces even when list polling has stopped.
+pub(crate) fn background_error_event(manager: Option<&DownloadManager>) -> Option<WorkerEvent> {
+    manager
+        .and_then(DownloadManager::take_background_error)
+        .map(|error| failure_event(message_for(&error)))
+}
+
+/// Human text for a job failure. Uses the download crate's exhaustive message table.
+pub(crate) fn failure_text(reason: &FailureReason) -> &'static str {
+    failure_message(reason)
 }
 
 pub(crate) fn failure_event(message: &str) -> WorkerEvent {
@@ -308,6 +331,28 @@ mod tests {
             Some(
                 "This server does not support resuming downloads. The download started again from the beginning."
             )
+        );
+    }
+
+    #[test]
+    fn automatic_rows_do_not_clear_a_late_background_error() {
+        let mut state = DownloadsState::default();
+        state.fail("late save error".to_owned());
+        state.apply_rows(Vec::new());
+        assert_eq!(state.error.as_deref(), Some("late save error"));
+        state.clear_error();
+        assert_eq!(state.error, None);
+    }
+
+    #[test]
+    fn failure_reason_reaches_the_row_and_keeps_its_exact_text() {
+        let mut views = vec![view("failed", DownloadState::Failed, false, 0, None, None)];
+        views[0].failure = Some(FailureReason::Http(503));
+        let rows = rows_from_views(&views);
+        assert_eq!(rows[0].failure, Some(FailureReason::Http(503)));
+        assert_eq!(
+            failure_text(&rows[0].failure.expect("failure")),
+            "The server returned an error. The download stopped."
         );
     }
 

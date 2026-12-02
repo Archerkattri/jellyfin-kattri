@@ -6,6 +6,9 @@ rust-version = "1.99"
 license = "GPL-3.0-only"
 publish = false
 
+[features]
+test-support = []
+
 [dependencies]
 axum = { version = "0.8.9", default-features = false, features = ["http1", "tokio"] }
 futures-util = "0.3"
