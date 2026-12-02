@@ -68,6 +68,7 @@ impl HeroLayout {
 pub struct HeroItem<'a> {
     pub id: &'a str,
     pub title: &'a str,
+    pub subtitle: Option<&'a str>,
     pub overview: Option<&'a str>,
     pub backdrop: Option<SizedTexture>,
 }
@@ -81,6 +82,10 @@ pub struct HeroOptions {
     /// Duration (seconds) of the fade-in after the item changes.
     pub fade_secs: f32,
     pub palette: Palette,
+    pub slide_index: usize,
+    pub slide_count: usize,
+    pub rotation_progress: Option<f32>,
+    pub bar_tint: Option<Color32>,
 }
 
 impl Default for HeroOptions {
@@ -91,6 +96,10 @@ impl Default for HeroOptions {
             show_more_info: true,
             fade_secs: 0.4,
             palette: theme::palette(),
+            slide_index: 0,
+            slide_count: 1,
+            rotation_progress: None,
+            bar_tint: None,
         }
     }
 }
@@ -99,6 +108,7 @@ impl Default for HeroOptions {
 pub struct HeroResponse {
     pub play: bool,
     pub info: bool,
+    pub jump_to: Option<usize>,
 }
 
 /// Persistent banner state: which item is showing and when it started showing.
@@ -184,6 +194,19 @@ impl HeroBanner {
         self.rotation_index
     }
 
+    pub fn set_rotation_index(&mut self, index: usize, now: f64) {
+        self.rotation_index = Some(index);
+        self.last_advanced_at = Some(now);
+    }
+
+    pub fn rotation_progress(&self, now: f64, interval: f64) -> Option<f32> {
+        if interval <= 0.0 || !interval.is_finite() {
+            return None;
+        }
+        self.last_advanced_at
+            .map(|start| ((now - start) / interval).clamp(0.0, 1.0) as f32)
+    }
+
     pub fn show(
         &mut self,
         ui: &mut egui::Ui,
@@ -243,6 +266,25 @@ impl HeroBanner {
                 palette.muted.gamma_multiply(alpha),
             );
         }
+        let subtitle = item.subtitle.map(str::trim).filter(|text| !text.is_empty());
+        let mut subtitle_top = if overview.is_some() {
+            overview_top - 10.0
+        } else {
+            block_bottom
+        };
+        if let Some(sub) = subtitle {
+            let sub_color = palette.text.gamma_multiply(alpha * 0.88);
+            let sub_galley = layout_text(
+                &painter,
+                sub,
+                FontId::proportional((layout.overview_size + 1.0).max(15.0)),
+                sub_color,
+                layout.text_width,
+                1,
+            );
+            subtitle_top -= sub_galley.size().y;
+            painter.galley(Pos2::new(layout.left, subtitle_top), sub_galley, sub_color);
+        }
         let title_galley = layout_text(
             &painter,
             item.title,
@@ -251,7 +293,9 @@ impl HeroBanner {
             layout.text_width,
             2,
         );
-        let title_bottom = if overview.is_some() {
+        let title_bottom = if subtitle.is_some() {
+            subtitle_top - 6.0
+        } else if overview.is_some() {
             overview_top - 12.0
         } else {
             block_bottom
@@ -292,9 +336,67 @@ impl HeroBanner {
                 .clicked();
         }
 
+        let mut jump_to = None;
+        if opts.slide_count > 1 {
+            let dot_count = opts.slide_count.min(12);
+            let active_dot = opts.slide_index % opts.slide_count;
+            let dot_gap = 7.0;
+            let active_w = 18.0;
+            let dot_size = 6.0;
+            let total_w = active_w
+                + (dot_count.saturating_sub(1) as f32) * dot_size
+                + (dot_count.saturating_sub(1) as f32) * dot_gap;
+            let mut x = rect.center().x - total_w * 0.5;
+            let y = rect.bottom() - 18.0;
+            for i in 0..dot_count {
+                let is_active = i == active_dot;
+                let w = if is_active { active_w } else { dot_size };
+                let dot_rect =
+                    Rect::from_min_size(Pos2::new(x, y - dot_size * 0.5), Vec2::new(w, dot_size));
+                let hit = ui.interact(
+                    dot_rect.expand(4.0),
+                    ui.scope_id().with(("hero_dot", i)),
+                    Sense::click(),
+                );
+                if hit.clicked() {
+                    jump_to = Some(i);
+                }
+                let color = if is_active {
+                    Color32::WHITE.gamma_multiply(0.95)
+                } else if hit.hovered() {
+                    Color32::WHITE.gamma_multiply(0.75)
+                } else {
+                    Color32::WHITE.gamma_multiply(0.36)
+                };
+                painter.rect_filled(dot_rect, egui::CornerRadius::same(3), color);
+                x += w + dot_gap;
+            }
+            if let Some(progress) = opts.rotation_progress {
+                let bar_h = 2.5;
+                let track = Rect::from_min_max(
+                    rect.left_top(),
+                    Pos2::new(rect.right(), rect.top() + bar_h),
+                );
+                painter.rect_filled(track, 0.0, Color32::from_white_alpha(20));
+                let fill = Rect::from_min_max(
+                    track.left_top(),
+                    Pos2::new(
+                        track.left() + track.width() * progress.clamp(0.0, 1.0),
+                        track.bottom(),
+                    ),
+                );
+                let tint = opts.bar_tint.unwrap_or(palette.accent);
+                let translucent_tint =
+                    Color32::from_rgba_unmultiplied(tint.r(), tint.g(), tint.b(), 155);
+                painter.rect_filled(fill, 0.0, translucent_tint);
+                ctx.request_repaint_after(std::time::Duration::from_millis(33));
+            }
+        }
+
         HeroResponse {
             play: play.clicked(),
             info,
+            jump_to,
         }
     }
 }
@@ -351,7 +453,8 @@ mod tests {
             HeroResponse::default(),
             HeroResponse {
                 play: false,
-                info: false
+                info: false,
+                jump_to: None,
             }
         );
     }

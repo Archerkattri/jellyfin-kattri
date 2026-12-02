@@ -815,6 +815,7 @@ struct PendingMediaLoad<T> {
     url: String,
     resume_seconds: Option<f64>,
     resume_start_queued: bool,
+    post_load_paused: Option<bool>,
     item: ItemPlaybackState,
     /// Reporting metadata for the file this load will start. It travels with the load so a
     /// `StartFile` for one entry can never consume another entry's metadata.
@@ -873,6 +874,7 @@ pub(crate) struct RelayLoadOptions {
 pub(crate) enum PlaybackLifecycle {
     Loaded(u64),
     End(PlaybackEnd),
+    ReplacementLoadFailed { generation: Option<u64> },
 }
 
 pub(crate) struct PlaybackEnd {
@@ -1003,6 +1005,8 @@ pub(crate) struct MpvHost<'session> {
     report_nonzero_sent: bool,
     pending_resume_seconds: Option<f64>,
     pending_resume_start_queued: bool,
+    pending_post_load_paused: Option<bool>,
+    pending_retry_track: Option<(TrackMenuKind, TrackSelection)>,
     resume_seek_command: Option<u64>,
     playback_seek_pending: bool,
     next_report_generation: u64,
@@ -1167,6 +1171,8 @@ impl<'session> MpvHost<'session> {
                 report_nonzero_sent: false,
                 pending_resume_seconds: None,
                 pending_resume_start_queued: false,
+                pending_post_load_paused: None,
+                pending_retry_track: None,
                 resume_seek_command: None,
                 playback_seek_pending: false,
                 next_report_generation: 0,
@@ -1274,6 +1280,8 @@ impl<'session> MpvHost<'session> {
                     report_nonzero_sent: false,
                     pending_resume_seconds: None,
                     pending_resume_start_queued: false,
+                    pending_post_load_paused: None,
+                    pending_retry_track: None,
                     resume_seek_command: None,
                     playback_seek_pending: false,
                     next_report_generation: 0,
@@ -1349,6 +1357,8 @@ impl<'session> MpvHost<'session> {
             report_nonzero_sent: false,
             pending_resume_seconds: None,
             pending_resume_start_queued: false,
+            pending_post_load_paused: None,
+            pending_retry_track: None,
             resume_seek_command: None,
             playback_seek_pending: false,
             next_report_generation: 0,
@@ -1419,6 +1429,7 @@ impl<'session> MpvHost<'session> {
                             url: path.clone(),
                             resume_seconds: None,
                             resume_start_queued: false,
+                            post_load_paused: None,
                             item: ItemPlaybackState::default(),
                             report_metadata: None,
                         });
@@ -1546,6 +1557,7 @@ impl<'session> MpvHost<'session> {
             url: url.as_str().to_owned(),
             resume_seconds: None,
             resume_start_queued: false,
+            post_load_paused: None,
             item: ItemPlaybackState::default(),
             report_metadata: None,
         });
@@ -1630,6 +1642,7 @@ impl<'session> MpvHost<'session> {
             url: url.to_owned(),
             resume_seconds,
             resume_start_queued,
+            post_load_paused: pause_after_load,
             item: ItemPlaybackState {
                 segment_item_id: Some(report_metadata.item_id.clone()),
                 series_id: load.series_id,
@@ -1641,11 +1654,6 @@ impl<'session> MpvHost<'session> {
         self.file_loading = true;
         self.first_frame_rendered = false;
         self.status = "Loading the Jellyfin stream through the local relay".into();
-        if pause_after_load.is_some() && session.set_paused(false).is_err() {
-            self.controls_feedback = Some(ControlsFeedback::error(
-                "The updated stream loaded paused; press Play to continue.",
-            ));
-        }
         self.sync_controller.reset();
         self.policy.reset_item();
         self.subtitle_track_id = None;
@@ -1710,6 +1718,7 @@ impl<'session> MpvHost<'session> {
             url: url.as_str().to_owned(),
             resume_seconds,
             resume_start_queued,
+            post_load_paused: pause_after_load,
             item: ItemPlaybackState {
                 segment_item_id: Some(report_metadata.item_id.clone()),
                 series_id: load.series_id,
@@ -1721,11 +1730,6 @@ impl<'session> MpvHost<'session> {
         self.file_loading = true;
         self.first_frame_rendered = false;
         self.status = "Loading the Jellyfin stream through the local relay".into();
-        if pause_after_load.is_some() && session.set_paused(false).is_err() {
-            self.controls_feedback = Some(ControlsFeedback::error(
-                "The updated stream loaded paused; press Play to continue.",
-            ));
-        }
         self.sync_controller.reset();
         self.policy.reset_item();
         self.subtitle_track_id = None;
@@ -1801,6 +1805,9 @@ impl<'session> MpvHost<'session> {
                         "Media is loaded in libmpv".into()
                     };
                     self.apply_resume_position(session);
+                    if self.resume_seek_command.is_none() {
+                        self.apply_pending_post_load_paused(session);
+                    }
                     self.maybe_start_playback_report();
                     if self.display_match.is_some() {
                         self.content_rate_request = session.request_stream_snapshot().ok();
@@ -1856,11 +1863,13 @@ impl<'session> MpvHost<'session> {
                         self.active_generation = load.generation;
                         self.pending_resume_seconds = load.resume_seconds;
                         self.pending_resume_start_queued = load.resume_start_queued;
+                        self.pending_post_load_paused = load.post_load_paused;
                         self.item = load.item;
                         self.report_metadata = load.report_metadata;
                     } else {
                         self.active_generation = None;
                         self.pending_resume_start_queued = false;
+                        self.pending_post_load_paused = None;
                         self.report_metadata = None;
                     }
                     self.stream_opening = if self.media_load.active.is_some() {
@@ -1960,24 +1969,39 @@ impl<'session> MpvHost<'session> {
                         .pending
                         .as_ref()
                         .and_then(|load| load.generation);
+                    let old_stream_alive = self.media_load.active.is_some() && self.file_loaded;
                     let rejected = self.media_load.reject_command(event.request_id);
-                    let metadata = rejected
-                        .as_ref()
-                        .and_then(|load| load.report_metadata.clone());
-                    self.playback_events
-                        .push_back(PlaybackLifecycle::End(PlaybackEnd {
-                            reason: EndFileReason::Error,
-                            generation,
-                            was_loaded: self.file_loaded,
-                            command_submission_failed: true,
-                            position_ticks: None,
-                            item_id: metadata.as_ref().map(|item| item.item_id.clone()),
-                            was_live: metadata
-                                .as_ref()
-                                .is_some_and(|item| item.live_stream_id.is_some()),
-                        }));
-                    self.file_loading = false;
-                    self.status = format!("Could not start media (libmpv error {}).", event.error);
+                    if old_stream_alive {
+                        if rejected.as_ref().and_then(|load| load.post_load_paused) == Some(false) {
+                            let _ = session.set_paused(false);
+                        }
+                        self.playback_events
+                            .push_back(PlaybackLifecycle::ReplacementLoadFailed { generation });
+                        self.file_loading = false;
+                        self.status = format!(
+                            "Could not switch stream (libmpv error {}); kept current playback.",
+                            event.error
+                        );
+                    } else {
+                        let metadata = rejected
+                            .as_ref()
+                            .and_then(|load| load.report_metadata.clone());
+                        self.playback_events
+                            .push_back(PlaybackLifecycle::End(PlaybackEnd {
+                                reason: EndFileReason::Error,
+                                generation,
+                                was_loaded: self.file_loaded,
+                                command_submission_failed: true,
+                                position_ticks: None,
+                                item_id: metadata.as_ref().map(|item| item.item_id.clone()),
+                                was_live: metadata
+                                    .as_ref()
+                                    .is_some_and(|item| item.live_stream_id.is_some()),
+                            }));
+                        self.file_loading = false;
+                        self.status =
+                            format!("Could not start media (libmpv error {}).", event.error);
+                    }
                 }
                 EventKind::CommandReply if Some(event.request_id) == self.resume_seek_command => {
                     self.resume_seek_command = None;
@@ -1989,6 +2013,7 @@ impl<'session> MpvHost<'session> {
                         self.pending_resume_seconds = None;
                         self.maybe_start_playback_report();
                     }
+                    self.apply_pending_post_load_paused(session);
                 }
                 EventKind::CommandSubmissionFailed
                     if Some(event.request_id) == self.resume_seek_command =>
@@ -2000,6 +2025,7 @@ impl<'session> MpvHost<'session> {
                     )));
                     self.pending_resume_seconds = None;
                     self.maybe_start_playback_report();
+                    self.apply_pending_post_load_paused(session);
                 }
                 EventKind::CommandReply | EventKind::CommandSubmissionFailed
                     if self
@@ -2172,11 +2198,7 @@ impl<'session> MpvHost<'session> {
                     };
                     if self.subtitle_track_id != next_track_id {
                         self.sync_controller.reset();
-                        self.sync_feedback = if next_track_id.is_some() {
-                            SyncFeedback::guidance("Subtitle track changed; start a new sync pair.")
-                        } else {
-                            SyncFeedback::guidance("Select a subtitle track to sync it.")
-                        };
+                        self.sync_feedback = SyncFeedback::guidance("");
                         self.subtitle_track_id = next_track_id;
                         self.reconcile_subtitle_selection(session);
                     }
@@ -2819,8 +2841,11 @@ impl<'session> MpvHost<'session> {
             self.track_feedback = Some("libmpv is unavailable.".into());
             return;
         };
-        self.track_inventory = None;
-        self.track_feedback = Some("Loading audio and subtitle tracks…".into());
+        // Keep the existing track_inventory intact during refreshes so open Audio/Subtitle
+        // menus do not collapse to "Loading..." or reject rapid track selections.
+        if self.track_inventory.is_none() {
+            self.track_feedback = Some("Loading audio and subtitle tracks…".into());
+        }
         match session.request_track_inventory() {
             Ok(request_id) => {
                 self.track_inventory_request = Some(request_id);
@@ -2846,9 +2871,14 @@ impl<'session> MpvHost<'session> {
                 self.track_feedback = None;
                 self.reconcile_subtitle_selection(session);
                 self.apply_remembered_tracks(session);
+                if let Some((kind, selection)) = self.pending_retry_track.take() {
+                    self.select_track(kind, selection);
+                }
             }
-            Some(Err(TrackInventoryError::StaleSnapshot)) if self.track_inventory_attempts < 3 => {
-                self.track_feedback = Some("Tracks changed while loading; refreshing…".into());
+            Some(Err(TrackInventoryError::StaleSnapshot)) if self.track_inventory_attempts < 8 => {
+                if self.track_inventory.is_none() {
+                    self.track_feedback = Some("Tracks changed while loading; refreshing…".into());
+                }
                 self.queue_track_inventory_request();
             }
             Some(Err(error)) => {
@@ -2889,7 +2919,7 @@ impl<'session> MpvHost<'session> {
                 TrackMenuKind::Subtitle => metadata.subtitle_stream_index = None,
             }
         }
-        self.track_feedback = Some("Track selection updated; refreshing the list…".into());
+        self.track_feedback = None;
         self.request_track_inventory();
     }
 
@@ -2929,7 +2959,7 @@ impl<'session> MpvHost<'session> {
                         .pending_track_memory
                         .push((command_id.get(), event));
                 }
-                self.track_feedback = Some(format!("Selecting {} track…", kind.label()));
+                self.track_feedback = None;
                 if matches!(kind, TrackMenuKind::Subtitle) {
                     self.policy.subtitle_user_choice = true;
                     // A viewer's choice must not be overwritten by a restore queued earlier.
@@ -2937,8 +2967,8 @@ impl<'session> MpvHost<'session> {
                 }
             }
             Err(TrackSelectionError::StaleInventory) => {
-                self.track_feedback =
-                    Some("The track list changed; refreshing before selection…".into());
+                self.pending_retry_track = Some((kind, selection));
+                self.track_feedback = None;
                 self.request_track_inventory();
             }
             Err(error) => {
@@ -2950,6 +2980,17 @@ impl<'session> MpvHost<'session> {
     fn next_report_session(&mut self) -> Option<PlaybackReportSessionId> {
         self.next_report_generation = self.next_report_generation.checked_add(1)?;
         Some(PlaybackReportSessionId::new(self.next_report_generation))
+    }
+
+    fn apply_pending_post_load_paused(&mut self, session: &MpvSession) {
+        let Some(paused) = self.pending_post_load_paused.take() else {
+            return;
+        };
+        if !paused && session.set_paused(false).is_err() {
+            self.controls_feedback = Some(ControlsFeedback::error(
+                "The updated stream loaded paused; press Play to continue.",
+            ));
+        }
     }
 
     fn apply_resume_position(&mut self, session: &MpvSession) {
@@ -4326,6 +4367,7 @@ mod tests {
                     url: "http://127.0.0.1/new".into(),
                     resume_seconds: None,
                     resume_start_queued: false,
+                    post_load_paused: None,
                     item: ItemPlaybackState::default(),
                     report_metadata: None,
                 }),
@@ -4355,6 +4397,7 @@ mod tests {
                 delivered.push(match event {
                     PlaybackLifecycle::End(_) => "end",
                     PlaybackLifecycle::Loaded(_) => "loaded",
+                    PlaybackLifecycle::ReplacementLoadFailed { .. } => "replacement_failed",
                 });
             }
             assert_eq!(delivered, ["end", "loaded"]);
@@ -4501,6 +4544,7 @@ mod tests {
                 url: "http://127.0.0.1/new".into(),
                 resume_seconds: Some(8.0),
                 resume_start_queued: false,
+                post_load_paused: None,
                 item: ItemPlaybackState::default(),
                 report_metadata: None,
             }),
@@ -4536,6 +4580,7 @@ mod tests {
                 url: "http://127.0.0.1/queued".into(),
                 resume_seconds: None,
                 resume_start_queued: false,
+                post_load_paused: None,
                 item: ItemPlaybackState::default(),
                 report_metadata: None,
             }),
@@ -4575,6 +4620,7 @@ mod tests {
                 url: "http://127.0.0.1/new".into(),
                 resume_seconds: None,
                 resume_start_queued: false,
+                post_load_paused: None,
                 item: ItemPlaybackState::default(),
                 report_metadata: Some(metadata),
             }),
@@ -4606,6 +4652,7 @@ mod tests {
                 url: "http://127.0.0.1/new".into(),
                 resume_seconds: None,
                 resume_start_queued: false,
+                post_load_paused: None,
                 item: ItemPlaybackState {
                     segment_item_id: Some("new".into()),
                     ..Default::default()

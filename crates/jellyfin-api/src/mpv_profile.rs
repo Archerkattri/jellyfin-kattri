@@ -283,20 +283,14 @@ impl EffectiveMpvProfile {
 
         let mut codec_profiles = Vec::new();
         if !self.video_codecs.is_empty() {
-            let mut conditions = vec![ProfileCondition {
+            // libmpv tone-maps HDR10/HLG/Dolby Vision to SDR when needed, so do not
+            // force HDR media to transcode to 8-bit SDR H.264.
+            let conditions = vec![ProfileCondition {
                 condition: Some("LessThanEqual".into()),
                 property: Some("VideoBitDepth".into()),
                 value: Some(self.max_video_bit_depth.to_string()),
                 is_required: Some(true),
             }];
-            if !self.hdr_output {
-                conditions.push(ProfileCondition {
-                    condition: Some("Equals".into()),
-                    property: Some("VideoRangeType".into()),
-                    value: Some("SDR".into()),
-                    is_required: Some(true),
-                });
-            }
             codec_profiles.push(CodecProfile {
                 profile_type: Some("Video".into()),
                 conditions,
@@ -990,7 +984,16 @@ mod tests {
         assert_eq!(json["DirectPlayProfiles"][1]["Type"], "Audio");
         assert_eq!(json["DirectPlayProfiles"][1]["Container"], "flac");
         assert_eq!(json["TranscodingProfiles"][0]["AudioCodec"], "aac");
-        assert_eq!(json["CodecProfiles"][0]["Conditions"][1]["Value"], "SDR");
+        assert_eq!(
+            json["CodecProfiles"][0]["Conditions"]
+                .as_array()
+                .map(Vec::len),
+            Some(1)
+        );
+        assert_eq!(
+            json["CodecProfiles"][0]["Conditions"][0]["Property"],
+            "VideoBitDepth"
+        );
     }
 
     #[test]

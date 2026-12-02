@@ -283,6 +283,10 @@ fn dispatch_playback_event(
             );
             Some((end, result))
         }
+        mpv_host::PlaybackLifecycle::ReplacementLoadFailed { generation } => {
+            app.on_replacement_load_failed(generation);
+            None
+        }
     }
 }
 
@@ -1073,23 +1077,7 @@ impl<'session> GlHost<'session> {
             .and_then(|id| self.kattri_app.item_title(id))
             .map(str::to_owned)
             .or_else(|| self.local_stem.clone());
-        // The app exposes only an item title publicly, so the second title line uses the chapter
-        // that contains the playhead, which is the useful context a viewer has here.
-        let playing_subtitle = if chrome_present {
-            controls_chapters
-                .iter()
-                .rev()
-                .find(|chapter| chapter.time <= controls_position)
-                .map(|chapter| {
-                    if chapter.title.trim().is_empty() {
-                        format!("Chapter {}", chapter.index.saturating_add(1))
-                    } else {
-                        chapter.title.clone()
-                    }
-                })
-        } else {
-            None
-        };
+        let playing_subtitle: Option<String> = None;
         let volume_percent = controls_snapshot.volume_percent;
         let volume_max_percent = self.kattri_app.audio_settings().max_volume_percent;
         let muted = controls_snapshot.muted;
@@ -1385,10 +1373,36 @@ impl<'session> GlHost<'session> {
                         } else {
                             false
                         };
+                        let popup_open_now = egui::Popup::is_any_open(ui.ctx());
+                        let popup_was_open_id = egui::Id::unique("kattri-popup-was-open");
+                        let popup_was_open = ui
+                            .ctx()
+                            .data(|d| d.get_temp::<bool>(popup_was_open_id))
+                            .unwrap_or(false);
+                        let media_info_rect_id = egui::Id::unique("kattri-media-info-rect");
+                        let prev_media_info_rect = ui
+                            .ctx()
+                            .data(|d| d.get_temp::<egui::Rect>(media_info_rect_id))
+                            .unwrap_or(egui::Rect::NOTHING);
+                        let click_in_media_info = ui.ctx().input(|i| {
+                            i.pointer
+                                .interact_pos()
+                                .is_some_and(|pos| prev_media_info_rect.contains(pos))
+                        });
+                        if mpv.media_info_open()
+                            && video_surface.clicked()
+                            && !center_play_clicked
+                            && !popup_open_now
+                            && !popup_was_open
+                            && !kattri_app.subtitle_search_open()
+                            && !click_in_media_info
+                        {
+                            mpv.close_media_info();
+                        }
                         let video_clicked = video_click_toggles(
                             &video_surface,
                             center_play_clicked,
-                            egui::Popup::is_any_open(ui.ctx()),
+                            popup_open_now || popup_was_open,
                             mpv.media_info_open(),
                             kattri_app.subtitle_search_open(),
                         ) && mpv.has_video_track() == Some(true);
@@ -1404,11 +1418,11 @@ impl<'session> GlHost<'session> {
                             stage_rect: video_rect,
                         });
                         let mut top_media_info_hot = false;
+                        let screen = ui.ctx().content_rect();
+                        let stage = area;
                         if chrome_present {
                             // Keep the chrome inside the video area, not the whole window: a
                             // debug-only notice or any future top panel must not be covered.
-                            let screen = ui.ctx().content_rect();
-                            let stage = area;
                             player_controls::paint_top_scrim(ui.painter(), stage, chrome_opacity);
                             player_controls::paint_bottom_scrim(
                                 ui.painter(),
@@ -1457,6 +1471,39 @@ impl<'session> GlHost<'session> {
                                         player_controls::TopChromeAction::None => {}
                                     }
                                 });
+                        }
+                        up_next_visible =
+                            up_next_card(ui.ctx(), mpv, kattri_app, &osd, backdrop_blur);
+                        let was_media_info_open = mpv.media_info_open();
+                        if let Some(info) = &media_info {
+                            let outcome = media_info_panel::show(
+                                ui.ctx(),
+                                info,
+                                runtime_diagnostics,
+                                backdrop_blur,
+                            );
+                            if outcome.close {
+                                mpv.close_media_info();
+                                ui.ctx().data_mut(|d| {
+                                    d.insert_temp(media_info_rect_id, egui::Rect::NOTHING)
+                                });
+                            } else {
+                                ui.ctx()
+                                    .data_mut(|d| d.insert_temp(media_info_rect_id, outcome.rect));
+                                mpv.set_media_info_hover(
+                                    top_media_info_hot || outcome.hovered_or_focused,
+                                );
+                            }
+                        } else {
+                            ui.ctx().data_mut(|d| {
+                                d.insert_temp(media_info_rect_id, egui::Rect::NOTHING)
+                            });
+                            mpv.set_media_info_hover(top_media_info_hot);
+                        }
+                        if was_media_info_open != mpv.media_info_open() {
+                            ui.ctx().request_repaint();
+                        }
+                        if chrome_present {
                             egui::Area::new(egui::Id::unique("theater_controls"))
                                 .order(egui::Order::Foreground)
                                 .anchor(
@@ -1479,29 +1526,9 @@ impl<'session> GlHost<'session> {
                                     );
                                 });
                         }
-                        up_next_visible =
-                            up_next_card(ui.ctx(), mpv, kattri_app, &osd, backdrop_blur);
-                        let was_media_info_open = mpv.media_info_open();
-                        if let Some(info) = &media_info {
-                            let outcome = media_info_panel::show(
-                                ui.ctx(),
-                                info,
-                                runtime_diagnostics,
-                                backdrop_blur,
-                            );
-                            if outcome.close {
-                                mpv.close_media_info();
-                            } else {
-                                mpv.set_media_info_hover(
-                                    top_media_info_hot || outcome.hovered_or_focused,
-                                );
-                            }
-                        } else {
-                            mpv.set_media_info_hover(top_media_info_hot);
-                        }
-                        if was_media_info_open != mpv.media_info_open() {
-                            ui.ctx().request_repaint();
-                        }
+                        let popup_open_end = egui::Popup::is_any_open(ui.ctx());
+                        ui.ctx()
+                            .data_mut(|d| d.insert_temp(popup_was_open_id, popup_open_end));
                     });
                 return;
             }
@@ -2855,12 +2882,7 @@ fn osd_controls(
                 mpv.select_subtitle_track(selection);
             }
             PlayerControlAction::SelectBurnInSubtitle(stream_index) => {
-                if kattri_app
-                    .select_burn_in_subtitle(stream_index)
-                    .is_some_and(|was_paused| !was_paused)
-                {
-                    mpv.set_paused(true);
-                }
+                let _ = kattri_app.select_burn_in_subtitle(stream_index);
             }
             PlayerControlAction::SelectQuality(cap) => {
                 // The app negotiates before the host stops the outgoing stream. A
@@ -2873,9 +2895,6 @@ fn osd_controls(
                 {
                     mpv.set_paused(true);
                 }
-            }
-            PlayerControlAction::ToggleMediaInfo => {
-                mpv.dispatch_playback_key(mpv_host::PlaybackKeyAction::MediaInfo);
             }
             PlayerControlAction::TogglePip => *pip_toggle_requested = true,
             PlayerControlAction::StepFrame { backward } => {

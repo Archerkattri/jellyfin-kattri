@@ -1552,6 +1552,15 @@ fn worker_main(
             (c"load-scripts", c"no"),
             (c"vo", c"libmpv"),
             (c"alang", c"eng,en"),
+            // High-precision render defaults since `config=no` disables user mpv.conf.
+            (c"scale", c"spline36"),
+            (c"cscale", c"spline36"),
+            (c"dscale", c"mitchell"),
+            (c"correct-downscaling", c"yes"),
+            (c"sigmoid-upscaling", c"yes"),
+            (c"deband", c"yes"),
+            (c"fbo-format", c"rgba16f"),
+            (c"hr-seek", c"yes"),
             // Do not let either mpv's libcurl backend or FFmpeg's HTTP backend
             // forward playback headers through an unvalidated redirect.
             (c"curl-max-redirects", c"0"),

@@ -220,8 +220,6 @@ pub enum PlayerControlAction {
     SelectBurnInSubtitle(Option<i32>),
     /// Request an explicit bitrate cap; `None` restores original quality.
     SelectQuality(Option<u64>),
-    /// Show or hide the existing media-info panel.
-    ToggleMediaInfo,
     /// Enter or leave picture-in-picture (M2-12).
     TogglePip,
     /// Step exactly one frame, pausing first when playing (M6-12).
@@ -796,8 +794,9 @@ pub fn draw_top_chrome_with_chapters(
             bottom: 14,
         })
         .show(ui, |ui| {
+            let row_height = 44.0;
             ui.allocate_ui_with_layout(
-                egui::vec2(ui.available_width().max(1.0), 34.0),
+                egui::vec2(ui.available_width().max(1.0), row_height),
                 egui::Layout::left_to_right(egui::Align::Center),
                 |ui| {
                     if chrome_icon_text_button(ui, OsdIcon::Back, "Back", opacity) {
@@ -811,7 +810,7 @@ pub fn draw_top_chrome_with_chapters(
                     };
                     let title_width = (ui.available_width() - right_reserve).max(1.0);
                     ui.allocate_ui_with_layout(
-                        egui::vec2(title_width, 34.0),
+                        egui::vec2(title_width, row_height),
                         egui::Layout::left_to_right(egui::Align::Center),
                         |ui| {
                             ui.set_max_width(title_width);
@@ -1680,7 +1679,9 @@ fn playback_popover(
         .max(80.0)
         .min(max_width);
     let screen_height = ui.ctx().content_rect().height();
+    let available_above_anchor = (anchor.rect.top() - 72.0).max(120.0);
     let max_height = (screen_height * 0.62)
+        .min(available_above_anchor)
         .max(120.0)
         .min((screen_height - 24.0).max(80.0));
     let mut chosen = None;
@@ -1706,6 +1707,16 @@ fn playback_popover(
                         .show(ui, |ui| {
                             chosen = content(ui, opening);
                         });
+                    if chosen.is_some()
+                        && matches!(
+                            popover,
+                            PlaybackPopover::Audio
+                                | PlaybackPopover::Subtitles
+                                | PlaybackPopover::Speed
+                        )
+                    {
+                        ui.close();
+                    }
                 },
             );
         });
@@ -1978,11 +1989,6 @@ fn video_popover_contents(
         }
         first_row = false;
     }
-    ui.add_space(4.0);
-    ui.separator();
-    if settings_row(ui, "Media info", false, true, opacity, false) {
-        chosen = Some(PlayerControlAction::ToggleMediaInfo);
-    }
     chosen
 }
 
@@ -2223,19 +2229,18 @@ fn settings_row(
     let color = if enabled { OSD_TEXT } else { OSD_MUTED };
     let text_left = rect.left() + 28.0;
     let text_width = (rect.right() - 8.0 - text_left).max(1.0);
-    let display_label = ellipsized_label(
+    let color = faded(color, opacity);
+    let galley = ellipsized_galley(
         ui,
         label,
         text_width,
         egui::FontId::proportional(13.0),
-        faded(color, opacity),
+        color,
     );
-    ui.painter().text(
-        egui::pos2(text_left, rect.center().y),
-        egui::Align2::LEFT_CENTER,
-        display_label,
-        egui::FontId::proportional(13.0),
-        faded(color, opacity),
+    ui.painter().galley(
+        egui::pos2(text_left, rect.center().y - galley.size().y / 2.0),
+        galley,
+        color,
     );
     if response.has_focus() {
         ui.painter().rect_stroke(
@@ -2262,33 +2267,37 @@ fn settings_disabled_note(ui: &mut egui::Ui, label: &str, note: &str, opacity: f
         response.request_focus();
     }
     let text_width = (width - 16.0).max(1.0);
-    let display_label = ellipsized_label(
+    let label_color = faded(OSD_MUTED, opacity);
+    let note_color = faded(Color32::from_white_alpha(150), opacity);
+    let display_label = ellipsized_galley(
         ui,
         label,
         text_width,
         egui::FontId::proportional(13.0),
-        faded(OSD_MUTED, opacity),
+        label_color,
     );
-    let display_note = ellipsized_label(
+    let display_note = ellipsized_galley(
         ui,
         note,
         text_width,
         egui::FontId::proportional(11.0),
-        faded(Color32::from_white_alpha(150), opacity),
+        note_color,
     );
-    ui.painter().text(
-        egui::pos2(rect.left() + 8.0, rect.center().y - 8.0),
-        egui::Align2::LEFT_CENTER,
+    ui.painter().galley(
+        egui::pos2(
+            rect.left() + 8.0,
+            rect.center().y - 8.0 - display_label.size().y / 2.0,
+        ),
         display_label,
-        egui::FontId::proportional(13.0),
-        faded(OSD_MUTED, opacity),
+        label_color,
     );
-    ui.painter().text(
-        egui::pos2(rect.left() + 8.0, rect.center().y + 9.0),
-        egui::Align2::LEFT_CENTER,
+    ui.painter().galley(
+        egui::pos2(
+            rect.left() + 8.0,
+            rect.center().y + 9.0 - display_note.size().y / 2.0,
+        ),
         display_note,
-        egui::FontId::proportional(11.0),
-        faded(Color32::from_white_alpha(150), opacity),
+        note_color,
     );
     response.widget_info(|| WidgetInfo::labeled(Role::Button, false, label));
     let _ = response
@@ -2812,44 +2821,16 @@ fn compact_label(label: &str, max_chars: usize) -> String {
 }
 
 /// Fit a menu label to its actual pixel width while preserving the full accessible name.
-fn ellipsized_label(
+fn ellipsized_galley(
     ui: &egui::Ui,
     label: &str,
     max_width: f32,
     font: egui::FontId,
     color: Color32,
-) -> String {
-    let full = ui
-        .painter()
-        .layout_no_wrap(label.to_owned(), font.clone(), color);
-    if full.size().x <= max_width {
-        return label.to_owned();
-    }
-    let ellipsis = ui
-        .painter()
-        .layout_no_wrap("…".to_owned(), font.clone(), color);
-    if ellipsis.size().x > max_width {
-        return String::new();
-    }
-    let available = max_width - ellipsis.size().x;
-    let char_count = label.chars().count();
-    let mut low = 0;
-    let mut high = char_count;
-    while low < high {
-        let middle = low + (high - low).div_ceil(2);
-        let candidate = label.chars().take(middle).collect::<String>();
-        let width = ui
-            .painter()
-            .layout_no_wrap(candidate, font.clone(), color)
-            .size()
-            .x;
-        if width <= available {
-            low = middle;
-        } else {
-            high = middle - 1;
-        }
-    }
-    format!("{}…", label.chars().take(low).collect::<String>())
+) -> std::sync::Arc<egui::Galley> {
+    let mut job = egui::text::LayoutJob::simple_singleline(label.to_owned(), font, color);
+    job.wrap = egui::text::TextWrapping::truncate_at_width(max_width.max(1.0));
+    ui.painter().layout_job(job)
 }
 
 fn estimated_finish_time(elapsed: Duration, total: Duration, speed: f64) -> Option<String> {

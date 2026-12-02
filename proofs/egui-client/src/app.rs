@@ -1,8 +1,10 @@
 use crate::catalog::MediaItem;
+use crate::saved_profiles::{SavedProfiles, default_profiles_path as default_user_profiles_path};
 use crate::saved_servers::{SavedServers, default_servers_path};
 use crate::settings_state::{SettingsState, default_profiles_dir};
 use crate::sign_in::QuickConnectFlow;
 use crate::ui::admin::{AdminLoad, AdminUsersData, PendingAdminUserMutation};
+use crate::ui::avatars::AvatarTextureCache;
 use crate::ui::detail::WatchedToggle;
 use crate::ui::downloads::DownloadIntent;
 use crate::ui::home::{HomeAction, HomeState, HomeViewTarget};
@@ -2405,6 +2407,9 @@ pub struct KattriApp {
     detail_backdrop_attempted: bool,
     /// Sharp backdrop texture for the Home hero, keyed by the item it belongs to.
     pub(crate) home_hero_backdrop: Option<(String, egui::TextureHandle)>,
+    pub(crate) home_hero_backdrops: HashMap<String, egui::TextureHandle>,
+    home_hero_backdrop_requests: HashMap<u64, String>,
+    home_hero_backdrop_attempted: HashSet<String>,
     last_selected_backdrop: Option<egui::TextureHandle>,
     home_ambient_backdrop: Option<(String, egui::TextureHandle)>,
     /// The backdrop requests in flight or already tried for the Home hero.
@@ -2600,6 +2605,15 @@ pub struct KattriApp {
     /// Launch notice, such as a missing profile folder. The user dismisses it once.
     launch_notice: Option<String>,
     pub(crate) saved_servers: SavedServers,
+    pub(crate) saved_profiles: SavedProfiles,
+    pub(crate) avatar_cache: AvatarTextureCache,
+    pub(crate) avatar_picker_open: bool,
+    pub(crate) avatar_custom_path_input: String,
+    pub(crate) avatar_pack_selected: String,
+    pub(crate) avatar_pack_loading: Option<(u64, String)>,
+    pub(crate) avatar_pack_error: Option<String>,
+    pub(crate) avatar_pack_paths: HashMap<String, Vec<std::path::PathBuf>>,
+    pub(crate) sign_in_show_form: bool,
     pub(crate) quick_connect: Option<QuickConnectFlow>,
     server_preview: Option<(String, bool, ServerIdentity)>,
     server_check_pending: Option<(u64, String, bool)>,
@@ -3111,6 +3125,9 @@ impl KattriApp {
             detail_artwork_request_id: 0,
             detail_backdrop_attempted: false,
             home_hero_backdrop: None,
+            home_hero_backdrops: HashMap::new(),
+            home_hero_backdrop_requests: HashMap::new(),
+            home_hero_backdrop_attempted: HashSet::new(),
             last_selected_backdrop: None,
             home_ambient_backdrop: None,
             home_hero_request: None,
@@ -3256,6 +3273,15 @@ impl KattriApp {
             pending_stream_url: None,
             launch_notice,
             saved_servers: SavedServers::open(default_servers_path()),
+            saved_profiles: SavedProfiles::open(default_user_profiles_path()),
+            avatar_cache: AvatarTextureCache::default(),
+            avatar_picker_open: false,
+            avatar_custom_path_input: String::new(),
+            avatar_pack_selected: "dp".to_owned(),
+            avatar_pack_loading: None,
+            avatar_pack_error: None,
+            avatar_pack_paths: HashMap::new(),
+            sign_in_show_form: false,
             quick_connect: None,
             server_preview: None,
             server_check_pending: None,
@@ -4113,6 +4139,35 @@ impl KattriApp {
         }
         self.on_playback_stopped();
         BurnInReplacementEnd::None
+    }
+
+    /// Rolls back a queued quality or burn-in replacement when libmpv rejected `loadfile`
+    /// before `StartFile`, leaving the previously active stream alive.
+    pub fn on_replacement_load_failed(&mut self, generation: Option<u64>) {
+        if let Some(generation) = generation {
+            if self
+                .quality_change_load
+                .as_ref()
+                .is_some_and(|load| load.queued && load.playback_generation == generation)
+                && let Some(load) = self.quality_change_load.take()
+            {
+                self.restore_quality_change_persisted_cap(load.previous_persisted_cap);
+                self.quality_change.clear_pending();
+                self.quality_change_feedback =
+                    Some("Could not open the requested quality; kept the current stream.".into());
+                return;
+            }
+            if self
+                .burn_in_subtitle_replacement_load
+                .as_ref()
+                .is_some_and(|load| load.queued && load.playback_generation == generation)
+            {
+                self.burn_in_subtitle_replacement_load = None;
+                self.burn_in_replace.clear_pending();
+                self.burn_in_subtitle_feedback =
+                    Some("Could not switch subtitles; kept the current stream.".into());
+            }
+        }
     }
 
     fn persist_playback_bitrate_cap(&mut self, bitrate_cap: Option<u64>) {
@@ -5379,6 +5434,55 @@ impl KattriApp {
         }
     }
 
+    fn saved_sign_in_request_for_user(&self, username: &str, remember: bool) -> SavedSignInRequest {
+        let base = self.settings.running_name().unwrap_or("default");
+        let normalized = username.trim().to_ascii_lowercase();
+        let scope = if normalized.is_empty() {
+            base.to_owned()
+        } else {
+            format!("{base}::{normalized}")
+        };
+        SavedSignInRequest { scope, remember }
+    }
+
+    pub(crate) fn clear_server_selection(&mut self) {
+        self.server_preview = None;
+        self.server_check_pending = None;
+        self.server_check_error = None;
+        self.sign_in_show_form = false;
+        self.cancel_quick_connect();
+    }
+
+    pub(crate) fn sign_in_with_saved_profile(&mut self, username: &str) {
+        let server_url = self.server_url.trim().to_owned();
+        if server_url.is_empty() {
+            return;
+        }
+        self.username = username.trim().to_owned();
+        self.remember_sign_in = true;
+        let saved = self.saved_sign_in_request_for_user(username, true);
+        let request_id = self.begin_connection(ui_text(ids::CONNECT_CHECKING_SERVER));
+        self.apply_connection_status(ConnectionStatus::Connecting {
+            message: ui_text(ids::CONNECT_CHECKING_SERVER).into(),
+        });
+        let submitted = self
+            .worker
+            .as_ref()
+            .map_or(Err(WorkerSubmitError::Stopped), |worker| {
+                worker.resume_sign_in(
+                    request_id,
+                    server_url,
+                    self.allow_insecure_remote_http,
+                    saved,
+                )
+            });
+        if submitted.is_err() {
+            self.browse.catalog_loading = false;
+            self.sign_in_show_form = true;
+            self.apply_connection_status(ConnectionStatus::Disconnected { error: None });
+        }
+    }
+
     /// At start-up: signs back in with the token saved by an earlier "stay signed in" sign-in,
     /// on the default saved server. Call it once at startup, from the real
     /// entry points only (not from tests, which must never reach a real server or the OS
@@ -5457,7 +5561,7 @@ impl KattriApp {
         }
 
         let password = std::mem::take(&mut *self.password_input);
-        let saved = self.saved_sign_in_request(self.remember_sign_in);
+        let saved = self.saved_sign_in_request_for_user(&self.username, self.remember_sign_in);
         let request_id = self.begin_connection(ui_text(ids::CONNECT_CHECKING_SERVER));
         let selected_server_url = self.server_url.trim().to_owned();
         if let Some(intent) = self
@@ -10622,17 +10726,45 @@ impl KattriApp {
         if self.navigation.view != AppView::Home {
             return;
         }
+        let candidate_ids = self.home.hero_candidate_backdrop_ids();
+        for candidate_id in candidate_ids {
+            if self.home_hero_backdrops.contains_key(&candidate_id)
+                || self.home_hero_backdrop_attempted.contains(&candidate_id)
+                || self
+                    .home_hero_backdrop_requests
+                    .values()
+                    .any(|wanted| wanted == &candidate_id)
+            {
+                continue;
+            }
+            let request_id = self.allocate_request_id();
+            if self.worker.as_ref().is_some_and(|worker| {
+                worker
+                    .get_backdrop_artwork(request_id, candidate_id.clone())
+                    .is_ok()
+            }) {
+                self.home_hero_backdrop_attempted
+                    .insert(candidate_id.clone());
+                self.home_hero_backdrop_requests
+                    .insert(request_id, candidate_id);
+            }
+        }
         let Some(item_id) = self.home.hero_item_id() else {
             return;
         };
         let sharp_loaded = self
             .home_hero_backdrop
             .as_ref()
-            .is_some_and(|(shown, _)| *shown == item_id);
+            .is_some_and(|(shown, _)| *shown == item_id)
+            || self.home_hero_backdrops.contains_key(&item_id);
         let sharp_requested = self
             .home_hero_request
             .as_ref()
-            .is_some_and(|(_, wanted)| *wanted == item_id);
+            .is_some_and(|(_, wanted)| *wanted == item_id)
+            || self
+                .home_hero_backdrop_requests
+                .values()
+                .any(|wanted| wanted == &item_id);
         if !sharp_loaded && !sharp_requested {
             let request_id = self.allocate_request_id();
             if self.worker.as_ref().is_some_and(|worker| {
@@ -10669,6 +10801,26 @@ impl KattriApp {
             }) {
                 self.home_ambient_request = Some((request_id, ambient_target));
             }
+        }
+    }
+
+    pub(crate) fn request_character_avatar_pack(&mut self, pack: &str) {
+        self.avatar_pack_selected = pack.to_owned();
+        self.avatar_pack_error = None;
+        let cached = crate::ui::avatars::list_cached_pack_avatars(pack);
+        if !cached.is_empty() {
+            self.avatar_pack_paths.insert(pack.to_owned(), cached);
+            return;
+        }
+        let request_id = self.allocate_request_id();
+        if self.worker.as_ref().is_some_and(|worker| {
+            worker
+                .fetch_character_avatar_pack(request_id, pack.to_owned())
+                .is_ok()
+        }) {
+            self.avatar_pack_loading = Some((request_id, pack.to_owned()));
+        } else {
+            self.avatar_pack_error = Some("Background worker is unavailable.".to_owned());
         }
     }
 
@@ -11626,22 +11778,27 @@ impl KattriApp {
                 }
                 WorkerEvent::SavedSignInAvailability { available } => {
                     self.saved_sign_in_available = Some(available);
-                    if !available {
-                        self.remember_sign_in = false;
-                    }
                 }
                 WorkerEvent::ResumeUnavailable {
                     request_id,
                     expired,
                 } if request_id == self.connection_request_id => {
-                    // No saved sign-in, or the server refused it. Back to the form, which
-                    // keeps the server address; only an expired token says anything.
+                    // No saved sign-in, or the server refused it. Keep the selected server preview
+                    // so the user stays on the account login form instead of being sent back to
+                    // the server-address page.
                     self.clear_connection();
-                    self.remember_sign_in = false;
+                    if !self.username.trim().is_empty() {
+                        self.sign_in_show_form = true;
+                        self.remember_sign_in = true;
+                    } else {
+                        self.remember_sign_in = false;
+                    }
                     self.apply_connection_status(ConnectionStatus::Disconnected {
                         error: expired.then(|| ui_text(ids::CONNECT_SAVED_SIGN_IN_EXPIRED).into()),
                     });
-                    self.server_address_changed(Duration::ZERO);
+                    if self.server_preview().is_none() {
+                        self.server_address_changed(Duration::ZERO);
+                    }
                 }
                 WorkerEvent::Authenticating { request_id, server }
                     if request_id == self.connection_request_id =>
@@ -11678,6 +11835,11 @@ impl KattriApp {
                             self.server_url.trim(),
                             self.allow_insecure_remote_http,
                         );
+                        if self.remember_sign_in {
+                            self.saved_profiles
+                                .remember(self.server_url.trim(), &user.name);
+                        }
+                        self.sign_in_show_form = false;
                         self.quick_connect = None;
                     }
                     self.server = Some(server);
@@ -13188,12 +13350,14 @@ impl KattriApp {
                     width,
                     height,
                     rgba,
-                } if self.home_hero_request.as_ref().is_some_and(
-                    |(wanted_request, wanted_item)| {
-                        *wanted_request == request_id && *wanted_item == item_id
-                    },
-                ) =>
+                } if self.home_hero_backdrop_requests.get(&request_id) == Some(&item_id)
+                    || self.home_hero_request.as_ref().is_some_and(
+                        |(wanted_request, wanted_item)| {
+                            *wanted_request == request_id && *wanted_item == item_id
+                        },
+                    ) =>
                 {
+                    self.home_hero_backdrop_requests.remove(&request_id);
                     let color_image = egui::ColorImage::from_rgba_unmultiplied(
                         [width as usize, height as usize],
                         &rgba,
@@ -13203,7 +13367,11 @@ impl KattriApp {
                         color_image,
                         egui::TextureOptions::LINEAR,
                     );
-                    self.home_hero_backdrop = Some((item_id, texture));
+                    self.home_hero_backdrops
+                        .insert(item_id.clone(), texture.clone());
+                    if self.home.hero_item_id().as_deref() == Some(item_id.as_str()) {
+                        self.home_hero_backdrop = Some((item_id, texture));
+                    }
                 }
                 WorkerEvent::BackdropArtworkLoaded {
                     request_id,
@@ -13235,12 +13403,14 @@ impl KattriApp {
                 | WorkerEvent::BackdropArtworkFailed {
                     request_id,
                     item_id,
-                } if self.home_hero_request.as_ref().is_some_and(
-                    |(wanted_request, wanted_item)| {
-                        *wanted_request == request_id && *wanted_item == item_id
-                    },
-                ) =>
+                } if self.home_hero_backdrop_requests.get(&request_id) == Some(&item_id)
+                    || self.home_hero_request.as_ref().is_some_and(
+                        |(wanted_request, wanted_item)| {
+                            *wanted_request == request_id && *wanted_item == item_id
+                        },
+                    ) =>
                 {
+                    self.home_hero_backdrop_requests.remove(&request_id);
                     // No backdrop for this item: the hero falls back to its primary artwork.
                     // The request stays recorded so the same item is not asked for again.
                 }
@@ -13297,6 +13467,30 @@ impl KattriApp {
                         image,
                         egui::TextureOptions::LINEAR,
                     ));
+                }
+                WorkerEvent::CharacterAvatarPackLoaded {
+                    request_id,
+                    pack,
+                    paths,
+                } if self
+                    .avatar_pack_loading
+                    .as_ref()
+                    .is_some_and(|(wanted, _)| *wanted == request_id) =>
+                {
+                    self.avatar_pack_loading = None;
+                    self.avatar_pack_error = None;
+                    self.avatar_pack_paths.insert(pack, paths);
+                }
+                WorkerEvent::CharacterAvatarPackFailed {
+                    request_id,
+                    message,
+                } if self
+                    .avatar_pack_loading
+                    .as_ref()
+                    .is_some_and(|(wanted, _)| *wanted == request_id) =>
+                {
+                    self.avatar_pack_loading = None;
+                    self.avatar_pack_error = Some(message);
                 }
                 WorkerEvent::CustomBackdropFailed { request_id }
                     if self
@@ -21392,6 +21586,41 @@ mod quality_change_tests {
         assert!(
             app.quality_change_feedback.is_some(),
             "a failure must be reported, never a bogus success"
+        );
+    }
+
+    #[test]
+    fn quality_change_replacement_load_failed_keeps_active_stream_and_rolls_back() {
+        let (mut app, _sender) = quality_app(false);
+        app.playback_start_request_id = 52;
+        app.settings.settings_mut().playback.max_streaming_bitrate = 0;
+        app.playback_overrides.max_streaming_bitrate = Some(0);
+        app.quality_change_load = Some(QualityChangeLoad {
+            request_id: 1,
+            playback_generation: 52,
+            item_id: "movie".into(),
+            bitrate_cap: Some(20_000_000),
+            previous_persisted_cap: None,
+            position_ticks: 0,
+            was_paused: false,
+            rollback: false,
+            queued: true,
+        });
+        app.quality_change_feedback = None;
+
+        app.on_replacement_load_failed(Some(52));
+
+        assert!(
+            app.active_playback.is_some(),
+            "old active stream must remain alive when replacement loadfile fails before StartFile"
+        );
+        assert!(app.quality_change_load.is_none());
+        assert!(!app.quality_change.is_pending());
+        assert_eq!(app.settings.settings().playback.max_streaming_bitrate, 0);
+        assert!(
+            app.quality_change_feedback
+                .as_deref()
+                .is_some_and(|msg| msg.contains("kept the current stream"))
         );
     }
 

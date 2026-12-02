@@ -5,6 +5,7 @@ pub mod debug_log;
 mod device_id;
 mod input;
 mod parental;
+mod saved_profiles;
 mod saved_servers;
 mod settings_state;
 mod sign_in;

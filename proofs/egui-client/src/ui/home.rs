@@ -558,9 +558,70 @@ impl HomeState {
 }
 
 impl HomeState {
-    /// Id of the item the hero shows, so the app can fetch its backdrop.
+    fn hero_candidates(&self) -> Vec<&HomeCard> {
+        let mut candidates = Vec::new();
+        let combined_slot = self.sections.combined_row_slot();
+        for section in self.sections.order {
+            if combined_slot == Some(section) {
+                candidates.extend(self.combined_cards());
+                continue;
+            }
+            match section {
+                HomeSection::ContinueWatching
+                    if !self.sections.combine_continue_next_up
+                        && self.sections.continue_watching =>
+                {
+                    candidates.extend(visible_row_cards(
+                        HomeRowKind::ContinueWatching,
+                        &self.rows[row_index(HomeRowKind::ContinueWatching)].cards,
+                        &self.suppressed_series_ids,
+                    ));
+                }
+                HomeSection::NextUp
+                    if !self.sections.combine_continue_next_up && self.sections.next_up =>
+                {
+                    candidates.extend(visible_row_cards(
+                        HomeRowKind::NextUp,
+                        &self.rows[row_index(HomeRowKind::NextUp)].cards,
+                        &self.suppressed_series_ids,
+                    ));
+                }
+                HomeSection::Latest if self.sections.latest => {
+                    candidates.extend(self.rows[row_index(HomeRowKind::Latest)].cards.iter());
+                }
+                _ => {}
+            }
+        }
+        candidates
+    }
+
+    /// Id of the item the hero currently shows, so the app can fetch its backdrop.
     pub fn hero_item_id(&self) -> Option<String> {
-        self.hero_card().map(|card| card.media.backdrop_id.clone())
+        let candidates = self.hero_candidates();
+        let slide_index = self.hero.rotation_index().unwrap_or(0);
+        candidates
+            .get(slide_index)
+            .copied()
+            .or_else(|| candidates.first().copied())
+            .or_else(|| self.hero_card())
+            .map(|card| card.media.backdrop_id.clone())
+    }
+
+    /// Backdrop ids for all visible hero carousel slides so every slide has 16:9 artwork ready.
+    pub fn hero_candidate_backdrop_ids(&self) -> Vec<String> {
+        let mut seen = BTreeSet::new();
+        let mut ids = Vec::new();
+        for card in self.hero_candidates().into_iter().take(12) {
+            if seen.insert(card.media.backdrop_id.clone()) {
+                ids.push(card.media.backdrop_id.clone());
+            }
+        }
+        if ids.is_empty()
+            && let Some(card) = self.hero_card()
+        {
+            ids.push(card.media.backdrop_id.clone());
+        }
+        ids
     }
 
     pub fn hero_artwork(&self) -> Option<egui::load::SizedTexture> {
@@ -909,8 +970,16 @@ pub(super) fn show(
         ui.ctx()
             .request_repaint_after(std::time::Duration::from_secs_f64(delay));
     }
+    let slide_count = hero_candidates.len();
+    let slide_index = state.hero.rotation_index().unwrap_or(0);
+    // Keep artwork fetched for all hero slides so rotating off slide 0 never shows a blank hero.
+    for candidate in hero_candidates.iter().take(12) {
+        if let Some(tag) = candidate.media.primary_image_tag.as_deref() {
+            visible_artwork.push((candidate.media.artwork_id.clone(), tag.to_owned()));
+        }
+    }
     let hero_card = hero_candidates
-        .get(state.hero.rotation_index().unwrap_or(0))
+        .get(slide_index)
         .copied()
         .or_else(|| hero_candidates.first().copied())
         .or_else(|| state.hero_card())
@@ -940,22 +1009,52 @@ pub(super) fn show(
             .as_deref()
             .map(str::trim)
             .filter(|text| !text.is_empty());
+        let (hero_title, hero_subtitle): (&str, Option<String>) =
+            if card.media.kind == crate::catalog::MediaKind::Episode {
+                if let Some(sub) = card
+                    .subtitle
+                    .as_deref()
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                {
+                    if let Some((series, code)) = sub.split_once(" · ") {
+                        (series, Some(format!("{code} · {}", card.media.title)))
+                    } else {
+                        (sub, Some(card.media.title.clone()))
+                    }
+                } else {
+                    (card.media.title.as_str(), None)
+                }
+            } else {
+                (card.media.title.as_str(), None)
+            };
         let item = HeroItem {
             id: &card.media.id,
-            title: &card.media.title,
+            title: hero_title,
+            subtitle: hero_subtitle.as_deref(),
             overview,
             // Episodes and some titles have no backdrop of their own; their primary artwork
             // (a 16:9 still for episodes) is the fallback.
-            backdrop: hero_backdrop
-                .filter(|_| hero.rotation_index().unwrap_or(0) == 0)
-                .or_else(|| card_view(card).image),
+            backdrop: hero_backdrop.or_else(|| card_view(card).image),
         };
         let options = HeroOptions {
             height: (ui.ctx().content_rect().height() * 0.6).clamp(HERO_HEIGHT, 640.0),
             palette: colors,
+            slide_index: slide_index.min(slide_count.saturating_sub(1)),
+            slide_count,
+            rotation_progress: hero.rotation_progress(now_seconds, interval),
+            bar_tint: Some(egui::Color32::from_rgb(
+                card.media.artwork.shape[0],
+                card.media.artwork.shape[1],
+                card.media.artwork.shape[2],
+            )),
             ..HeroOptions::default()
         };
         let response = hero.show(ui, &item, &options);
+        ui.add_space(22.0);
+        if let Some(target) = response.jump_to {
+            hero.set_rotation_index(target, now_seconds);
+        }
         if response.play {
             action = action.or_else(|| Some(HomeAction::Play(card.media.id.clone())));
         } else if response.info {

@@ -1480,7 +1480,7 @@ dependencies = [
 
 [[package]]
 name = "egui-gl-host-proof"
-version = "1.0.3"
+version = "1.0.4"
 dependencies = [
  "directories",
  "egui",
@@ -2558,7 +2558,7 @@ checksum = "3bd1574e617a9a6c1f8f8181bd7e841e1f20e4277607ef28945765188d6284d4"
 
 [[package]]
 name = "jellyfin-api"
-version = "1.0.3"
+version = "1.0.4"
 dependencies = [
  "reqwest",
  "serde",
@@ -2573,7 +2573,7 @@ dependencies = [
 
 [[package]]
 name = "jellyfin-egui-client"
-version = "1.0.3"
+version = "1.0.4"
 dependencies = [
  "base64",
  "directories",
@@ -2753,7 +2753,7 @@ dependencies = [
 
 [[package]]
 name = "kattri-bench"
-version = "1.0.3"
+version = "1.0.4"
 dependencies = [
  "criterion",
  "jellyfin-api",
@@ -2763,7 +2763,7 @@ dependencies = [
 
 [[package]]
 name = "kattri-client-core"
-version = "1.0.3"
+version = "1.0.4"
 dependencies = [
  "jellyfin-api",
  "kattri-guard",
@@ -2774,7 +2774,7 @@ dependencies = [
 
 [[package]]
 name = "kattri-downloads"
-version = "1.0.3"
+version = "1.0.4"
 dependencies = [
  "jellyfin-api",
  "kattri-client-core",
@@ -2792,15 +2792,15 @@ dependencies = [
 
 [[package]]
 name = "kattri-guard"
-version = "1.0.3"
+version = "1.0.4"
 
 [[package]]
 name = "kattri-i18n"
-version = "1.0.3"
+version = "1.0.4"
 
 [[package]]
 name = "kattri-input"
-version = "1.0.3"
+version = "1.0.4"
 dependencies = [
  "gilrs",
  "serde_json",
@@ -2809,7 +2809,7 @@ dependencies = [
 
 [[package]]
 name = "kattri-logging"
-version = "1.0.3"
+version = "1.0.4"
 dependencies = [
  "directories",
  "jellyfin-api",
@@ -2822,7 +2822,7 @@ dependencies = [
 
 [[package]]
 name = "kattri-parental"
-version = "1.0.3"
+version = "1.0.4"
 dependencies = [
  "argon2",
  "getrandom 0.3.4",
@@ -2834,7 +2834,7 @@ dependencies = [
 
 [[package]]
 name = "kattri-platform"
-version = "1.0.3"
+version = "1.0.4"
 dependencies = [
  "apple-native-keyring-store",
  "async-channel",
@@ -2852,7 +2852,7 @@ dependencies = [
 
 [[package]]
 name = "kattri-player"
-version = "1.0.3"
+version = "1.0.4"
 dependencies = [
  "serde",
  "serde_json",
@@ -2861,7 +2861,7 @@ dependencies = [
 
 [[package]]
 name = "kattri-plugin-host"
-version = "1.0.3"
+version = "1.0.4"
 dependencies = [
  "kattri-guard",
  "kattri-plugins",
@@ -2871,7 +2871,7 @@ dependencies = [
 
 [[package]]
 name = "kattri-plugins"
-version = "1.0.3"
+version = "1.0.4"
 dependencies = [
  "kattri-client-core",
  "kattri-guard",
@@ -2885,7 +2885,7 @@ dependencies = [
 
 [[package]]
 name = "kattri-settings"
-version = "1.0.3"
+version = "1.0.4"
 dependencies = [
  "kattri-guard",
  "serde",
@@ -2896,7 +2896,7 @@ dependencies = [
 
 [[package]]
 name = "kattri-updater"
-version = "1.0.3"
+version = "1.0.4"
 dependencies = [
  "base64",
  "ed25519-dalek",

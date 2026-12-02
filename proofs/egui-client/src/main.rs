@@ -10,6 +10,7 @@ mod device_id;
 #[allow(dead_code)]
 mod input;
 mod parental;
+mod saved_profiles;
 mod saved_servers;
 mod settings_state;
 mod sign_in;

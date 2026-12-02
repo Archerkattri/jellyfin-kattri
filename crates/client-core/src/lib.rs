@@ -35,6 +35,7 @@ pub mod photo_grid;
 pub mod pip;
 pub mod playback_plan;
 pub mod playback_reporting;
+pub mod playback_session;
 pub mod playlist;
 pub mod playlist_store;
 pub mod profile_match;

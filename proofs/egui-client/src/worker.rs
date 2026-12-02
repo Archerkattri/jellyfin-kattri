@@ -932,6 +932,15 @@ pub enum WorkerEvent {
     CustomBackdropFailed {
         request_id: u64,
     },
+    CharacterAvatarPackLoaded {
+        request_id: u64,
+        pack: String,
+        paths: Vec<PathBuf>,
+    },
+    CharacterAvatarPackFailed {
+        request_id: u64,
+        message: String,
+    },
     LiveTvLogoLoaded {
         request_id: u64,
         epoch: Epoch,
@@ -1755,6 +1764,10 @@ pub(crate) enum WorkerCommand {
     LoadCustomBackdrop {
         request_id: u64,
         path: PathBuf,
+    },
+    FetchCharacterAvatarPack {
+        request_id: u64,
+        pack: String,
     },
     GetLiveTvLogo {
         request_id: u64,
@@ -2903,6 +2916,15 @@ impl ApiWorker {
     ) -> Result<(), WorkerSubmitError> {
         self.commands
             .send(WorkerCommand::LoadCustomBackdrop { request_id, path })
+    }
+
+    pub fn fetch_character_avatar_pack(
+        &self,
+        request_id: u64,
+        pack: String,
+    ) -> Result<(), WorkerSubmitError> {
+        self.commands
+            .send(WorkerCommand::FetchCharacterAvatarPack { request_id, pack })
     }
 
     pub(crate) fn get_live_tv_logo(
@@ -6222,6 +6244,19 @@ async fn execute_command(
                 };
                 send_event(events, ctx, event).await;
             }
+            WorkerCommand::FetchCharacterAvatarPack { request_id, pack } => {
+                let event = match fetch_character_avatar_pack(&pack).await {
+                    Ok(paths) => WorkerEvent::CharacterAvatarPackLoaded {
+                        request_id,
+                        pack,
+                        paths,
+                    },
+                    Err(message) => {
+                        WorkerEvent::CharacterAvatarPackFailed { request_id, message }
+                    }
+                };
+                send_event(events, ctx, event).await;
+            }
             WorkerCommand::GetLiveTvLogo {
                 request_id,
                 epoch,
@@ -8288,6 +8323,87 @@ async fn start_primary_artwork_load(
             .await
         }
     }
+}
+
+async fn fetch_character_avatar_pack(pack: &str) -> Result<Vec<PathBuf>, String> {
+    let dir = crate::ui::avatars::local_avatar_pack_dir(pack)
+        .ok_or_else(|| "Could not resolve local avatar folder.".to_owned())?;
+    tokio::fs::create_dir_all(&dir)
+        .await
+        .map_err(|e| format!("Could not create avatar folder: {e}"))?;
+    let cached = crate::ui::avatars::list_cached_pack_avatars(pack);
+    if !cached.is_empty() {
+        return Ok(cached);
+    }
+    let client = reqwest::Client::builder()
+        .timeout(std::time::Duration::from_secs(15))
+        .user_agent("jellyfin-kattri")
+        .build()
+        .map_err(|e| format!("Could not build HTTP client: {e}"))?;
+    let safe_pack: String = pack
+        .chars()
+        .filter(|c| c.is_ascii_alphanumeric() || *c == '-' || *c == '_')
+        .collect();
+    let list_url =
+        format!("https://api.github.com/repos/cedev-1/jellyfin-avatars/contents/{safe_pack}");
+    let response = client
+        .get(&list_url)
+        .send()
+        .await
+        .map_err(|e| format!("Could not reach character pack index: {e}"))?;
+    if !response.status().is_success() {
+        return Err(format!(
+            "Character pack index returned HTTP {}",
+            response.status()
+        ));
+    }
+    let entries: Vec<serde_json::Value> = response
+        .json()
+        .await
+        .map_err(|e| format!("Invalid character pack index: {e}"))?;
+    let mut paths = Vec::new();
+    for entry in entries.into_iter().take(48) {
+        if paths.len() >= 24 {
+            break;
+        }
+        let Some(name) = entry.get("name").and_then(|v| v.as_str()) else {
+            continue;
+        };
+        let lower = name.to_ascii_lowercase();
+        if !(lower.ends_with(".png") || lower.ends_with(".jpg") || lower.ends_with(".jpeg")) {
+            continue;
+        }
+        let Some(dl_url) = entry.get("download_url").and_then(|v| v.as_str()) else {
+            continue;
+        };
+        if !dl_url.starts_with("https://") {
+            continue;
+        }
+        let safe_name: String = name
+            .chars()
+            .filter(|c| c.is_ascii_alphanumeric() || *c == '.' || *c == '-' || *c == '_')
+            .collect();
+        if safe_name.is_empty() {
+            continue;
+        }
+        let target = dir.join(&safe_name);
+        if !target.exists()
+            && let Ok(resp) = client.get(dl_url).send().await
+            && resp.status().is_success()
+            && let Ok(bytes) = resp.bytes().await
+            && bytes.len() <= 4 * 1024 * 1024
+        {
+            let _ = tokio::fs::write(&target, &bytes).await;
+        }
+        if target.exists() {
+            paths.push(target);
+        }
+    }
+    if paths.is_empty() {
+        return Err("No character icons found in that pack.".to_owned());
+    }
+    paths.sort();
+    Ok(paths)
 }
 
 async fn start_backdrop_artwork_load(

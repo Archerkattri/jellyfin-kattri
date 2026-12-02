@@ -3,7 +3,6 @@
 
 pub const CONNECT_WORKER_UNAVAILABLE: &str = "connect.error.worker_unavailable";
 pub const CONNECT_CHECKING_SERVER: &str = "connect.status.checking_server";
-pub const CONNECT_INTRO: &str = "connect.intro";
 pub const CONNECT_FIELD_SERVER_ADDRESS: &str = "connect.field.server_address";
 pub const CONNECT_FIELD_USERNAME: &str = "connect.field.username";
 pub const CONNECT_FIELD_PASSWORD: &str = "connect.field.password";
@@ -22,7 +21,6 @@ pub const CONNECT_BUTTON_SUBMIT: &str = "connect.button.submit";
 pub const CONNECT_BUTTON_QUIT: &str = "connect.button.quit";
 pub const CONNECT_OPTION_ALLOW_PUBLIC_HTTP: &str = "connect.option.allow_public_http";
 pub const CONNECT_NOTE_BACKGROUND: &str = "connect.note.background";
-pub const BROWSE_HEADING: &str = "browse.heading";
 pub const BROWSE_SORT_DATE_ADDED: &str = "browse.sort.date_added";
 pub const BROWSE_SORT_LABEL: &str = "browse.sort.label";
 pub const BROWSE_SORT_ASCENDING: &str = "browse.sort.ascending";
@@ -214,7 +212,6 @@ pub const DETAIL_BUTTON_BACK: &str = "detail.button.back";
 pub const DETAIL_BUTTON_RETRY: &str = "detail.button.retry";
 pub const BROWSE_HINT_KEYBOARD: &str = "browse.hint.keyboard";
 pub const BROWSE_ERROR_REQUEST_FAILED: &str = "browse.error.request_failed";
-pub const CONNECT_SUMMARY_SERVER: &str = "connect.summary.server";
 pub const LIVE_TV_ERROR_GUIDE_FAILED: &str = "live_tv.error.guide_failed";
 pub const SEARCH_HEADING_MATCHING: &str = "search.heading.matching";
 pub const SEARCH_EMPTY_HINT: &str = "search.empty.hint";
@@ -1011,7 +1008,6 @@ pub const SCREENSAVER_HINT: &str = "screensaver.hint";
 pub const ALL: &[&str] = &[
     CONNECT_WORKER_UNAVAILABLE,
     CONNECT_CHECKING_SERVER,
-    CONNECT_INTRO,
     CONNECT_FIELD_SERVER_ADDRESS,
     CONNECT_FIELD_USERNAME,
     CONNECT_FIELD_PASSWORD,
@@ -1030,7 +1026,6 @@ pub const ALL: &[&str] = &[
     CONNECT_BUTTON_QUIT,
     CONNECT_OPTION_ALLOW_PUBLIC_HTTP,
     CONNECT_NOTE_BACKGROUND,
-    BROWSE_HEADING,
     BROWSE_SORT_DATE_ADDED,
     BROWSE_SORT_LABEL,
     BROWSE_SORT_ASCENDING,
@@ -1308,7 +1303,6 @@ pub const ALL: &[&str] = &[
     DETAIL_BUTTON_RETRY,
     BROWSE_HINT_KEYBOARD,
     BROWSE_ERROR_REQUEST_FAILED,
-    CONNECT_SUMMARY_SERVER,
     LIVE_TV_ERROR_GUIDE_FAILED,
     SEARCH_HEADING_MATCHING,
     SEARCH_EMPTY_HINT,

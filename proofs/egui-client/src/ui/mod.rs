@@ -3,6 +3,7 @@ pub(crate) mod admin_users;
 pub mod ambient;
 pub mod anim;
 mod artwork;
+pub(crate) mod avatars;
 pub(crate) mod detail;
 pub mod downloads;
 pub mod hero;
@@ -816,8 +817,72 @@ fn topbar(ui: &mut egui::Ui, app: &mut KattriApp, colors: Palette) -> TopbarTabs
             ui.add_space(20.0);
             if connected {
                 let server_name = app.server.as_ref().map(|server| server.name.clone());
-                ui.menu_button(RichText::new(profile_label).color(colors.text), |ui| {
-                    ui.set_min_width(210.0);
+                let user_display = app
+                    .user_name
+                    .as_deref()
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                    .unwrap_or("Account")
+                    .to_owned();
+                let current_avatar = app
+                    .saved_profiles
+                    .avatar_for(app.server_url.trim(), &user_display);
+                let custom_tex = match &current_avatar {
+                    crate::saved_profiles::ProfileAvatar::CustomPath(path) => {
+                        app.avatar_cache.get_or_load(ui.ctx(), path)
+                    }
+                    crate::saved_profiles::ProfileAvatar::Preset(_) => None,
+                };
+                let label_galley = ui.painter().layout_no_wrap(
+                    user_display.clone(),
+                    FontId::proportional(13.5),
+                    colors.text,
+                );
+                let pill_w = (24.0 + 8.0 + label_galley.size().x + 22.0).max(88.0);
+                let (pill_rect, pill_resp) =
+                    ui.allocate_exact_size(egui::vec2(pill_w, 36.0), egui::Sense::click());
+                let pill_fill = if pill_resp.hovered() {
+                    colors.raised.gamma_multiply(1.2)
+                } else {
+                    colors.raised
+                };
+                ui.painter()
+                    .rect_filled(pill_rect, CornerRadius::same(18), pill_fill);
+                ui.painter().rect_stroke(
+                    pill_rect,
+                    CornerRadius::same(18),
+                    Stroke::new(1.0, colors.divider),
+                    egui::StrokeKind::Inside,
+                );
+                let avatar_rect = egui::Rect::from_min_size(
+                    egui::pos2(pill_rect.left() + 6.0, pill_rect.center().y - 12.0),
+                    egui::vec2(24.0, 24.0),
+                );
+                avatars::paint_avatar(
+                    ui.painter(),
+                    avatar_rect,
+                    &user_display,
+                    &current_avatar,
+                    custom_tex.as_ref(),
+                    12.0,
+                );
+                ui.painter().galley(
+                    egui::pos2(
+                        avatar_rect.right() + 8.0,
+                        pill_rect.center().y - label_galley.size().y * 0.5,
+                    ),
+                    label_galley,
+                    colors.text,
+                );
+                ui.painter().text(
+                    egui::pos2(pill_rect.right() - 12.0, pill_rect.center().y),
+                    egui::Align2::CENTER_CENTER,
+                    "▾",
+                    FontId::proportional(11.0),
+                    colors.muted,
+                );
+                egui::Popup::menu(&pill_resp).show(|ui| {
+                    ui.set_min_width(220.0);
                     ui.spacing_mut().item_spacing.y = 4.0;
                     if let Some(name) = server_name {
                         ui.add_space(2.0);
@@ -826,6 +891,14 @@ fn topbar(ui: &mut egui::Ui, app: &mut KattriApp, colors: Palette) -> TopbarTabs
                             ui.label(RichText::new(name).size(12.0).color(colors.muted));
                         });
                         item_menu::menu_separator(ui);
+                    }
+                    if item_menu::menu_row(ui, "Profile Avatar & Photo").clicked() {
+                        app.avatar_custom_path_input = match &current_avatar {
+                            crate::saved_profiles::ProfileAvatar::CustomPath(path) => path.clone(),
+                            _ => String::new(),
+                        };
+                        app.avatar_picker_open = true;
+                        ui.close();
                     }
                     if item_menu::menu_row(ui, ui_text(ids::QUICK_CONNECT_APPROVAL_TITLE)).clicked()
                     {
@@ -895,7 +968,7 @@ fn topbar(ui: &mut egui::Ui, app: &mut KattriApp, colors: Palette) -> TopbarTabs
                         .hint_text(ui_text(ids::BROWSE_SEARCH_HINT))
                         .margin(egui::Margin {
                             left: 36,
-                            right: 14,
+                            right: if searching { 34 } else { 14 },
                             top: 9,
                             bottom: 9,
                         }),
@@ -911,19 +984,41 @@ fn topbar(ui: &mut egui::Ui, app: &mut KattriApp, colors: Palette) -> TopbarTabs
                 });
                 submit_search |=
                     search.lost_focus() && ui.input(|input| input.key_pressed(egui::Key::Enter));
-                if searching
-                    && with_access_name(
-                        ui.button(ui_text(ids::BROWSE_BUTTON_CLEAR_SEARCH)),
+                if searching {
+                    let clear_rect = egui::Rect::from_center_size(
+                        egui::pos2(search.rect.right() - 16.0, search.rect.center().y),
+                        egui::vec2(22.0, 22.0),
+                    );
+                    let clear_resp = with_access_name(
+                        ui.interact(
+                            clear_rect,
+                            ui.scope_id().with("topbar_search_clear"),
+                            egui::Sense::click(),
+                        ),
                         egui::Role::Button,
                         ids::ACCESS_BROWSE_SEARCH_CLEAR,
-                    )
-                    .clicked()
-                {
-                    clear_search = true;
+                    );
+                    ui.painter().text(
+                        clear_rect.center(),
+                        egui::Align2::CENTER_CENTER,
+                        "✕",
+                        FontId::proportional(12.0),
+                        if clear_resp.hovered() {
+                            colors.text
+                        } else {
+                            colors.muted
+                        },
+                    );
+                    if clear_resp.clicked() {
+                        clear_search = true;
+                    }
                 }
             }
         });
     });
+    if connected && app.avatar_picker_open {
+        avatar_picker_window(ui.ctx(), app, colors);
+    }
     if connected && app.user_is_admin && app.metadata_manager_open {
         metadata_manager_window(ui.ctx(), app);
     }
@@ -1532,211 +1627,552 @@ fn sign_in_form(ui: &mut egui::Ui, app: &mut KattriApp, colors: Palette, error: 
     });
 }
 
+fn avatar_picker_window(ctx: &egui::Context, app: &mut KattriApp, colors: Palette) {
+    let mut open = app.avatar_picker_open;
+    let username = app
+        .user_name
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .unwrap_or("Account")
+        .to_owned();
+    let server_url = app.server_url.trim().to_owned();
+    egui::Window::new("Profile Avatar & Photo")
+        .open(&mut open)
+        .collapsible(false)
+        .resizable(false)
+        .default_width(380.0)
+        .anchor(egui::Align2::CENTER_CENTER, egui::Vec2::ZERO)
+        .show(ctx, |ui| {
+            ui.spacing_mut().item_spacing = egui::vec2(10.0, 12.0);
+            ui.label(
+                RichText::new("Choose an avatar icon")
+                    .strong()
+                    .color(colors.text),
+            );
+            let current = app.saved_profiles.avatar_for(&server_url, &username);
+            egui::Grid::new("avatar_preset_grid")
+                .spacing(egui::vec2(12.0, 12.0))
+                .show(ui, |ui| {
+                    for (idx, preset) in avatars::AVATAR_PRESETS.iter().enumerate() {
+                        let avatar = crate::saved_profiles::ProfileAvatar::Preset(idx as u8);
+                        let (rect, resp) =
+                            ui.allocate_exact_size(egui::vec2(64.0, 64.0), egui::Sense::click());
+                        avatars::paint_avatar(ui.painter(), rect, &username, &avatar, None, 12.0);
+                        if current == avatar {
+                            ui.painter().rect_stroke(
+                                rect.expand(2.0),
+                                CornerRadius::same(14),
+                                Stroke::new(2.5, colors.accent),
+                                egui::StrokeKind::Outside,
+                            );
+                        } else if resp.hovered() {
+                            ui.painter().rect_stroke(
+                                rect.expand(2.0),
+                                CornerRadius::same(14),
+                                Stroke::new(1.5, Color32::WHITE),
+                                egui::StrokeKind::Outside,
+                            );
+                        }
+                        if resp.on_hover_text(preset.name).clicked() {
+                            app.saved_profiles
+                                .set_avatar(&server_url, &username, avatar);
+                        }
+                        if idx % 4 == 3 {
+                            ui.end_row();
+                        }
+                    }
+                });
+            ui.separator();
+            ui.label(
+                RichText::new("Character packs (jellyfin-avatars)")
+                    .strong()
+                    .color(colors.text),
+            );
+            ui.horizontal_wrapped(|ui| {
+                for (pack_id, pack_label) in avatars::CHARACTER_AVATAR_PACKS {
+                    let selected = app.avatar_pack_selected == *pack_id;
+                    if ui.selectable_label(selected, *pack_label).clicked() {
+                        app.request_character_avatar_pack(pack_id);
+                    }
+                }
+            });
+            if app.avatar_pack_loading.is_some() {
+                ui.horizontal(|ui| {
+                    ui.spinner();
+                    ui.label(RichText::new("Downloading character icons…").color(colors.muted));
+                });
+            } else if let Some(err) = &app.avatar_pack_error {
+                ui.label(
+                    RichText::new(err)
+                        .size(12.0)
+                        .color(Color32::from_rgb(248, 113, 113)),
+                );
+            } else {
+                let pack_id = app.avatar_pack_selected.clone();
+                let paths = app
+                    .avatar_pack_paths
+                    .get(&pack_id)
+                    .cloned()
+                    .unwrap_or_else(|| avatars::list_cached_pack_avatars(&pack_id));
+                if paths.is_empty() {
+                    if ui.button("Download selected pack").clicked() {
+                        app.request_character_avatar_pack(&pack_id);
+                    }
+                } else {
+                    egui::ScrollArea::vertical()
+                        .max_height(180.0)
+                        .show(ui, |ui| {
+                            egui::Grid::new("avatar_character_pack_grid")
+                                .spacing(egui::vec2(10.0, 10.0))
+                                .show(ui, |ui| {
+                                    for (idx, path) in paths.iter().enumerate() {
+                                        let path_str = path.to_string_lossy().into_owned();
+                                        let avatar =
+                                            crate::saved_profiles::ProfileAvatar::CustomPath(
+                                                path_str.clone(),
+                                            );
+                                        let tex = app.avatar_cache.get_or_load(ui.ctx(), &path_str);
+                                        let (rect, resp) = ui.allocate_exact_size(
+                                            egui::vec2(64.0, 64.0),
+                                            egui::Sense::click(),
+                                        );
+                                        avatars::paint_avatar(
+                                            ui.painter(),
+                                            rect,
+                                            &username,
+                                            &avatar,
+                                            tex.as_ref(),
+                                            12.0,
+                                        );
+                                        if current == avatar {
+                                            ui.painter().rect_stroke(
+                                                rect.expand(2.0),
+                                                CornerRadius::same(14),
+                                                Stroke::new(2.5, colors.accent),
+                                                egui::StrokeKind::Outside,
+                                            );
+                                        } else if resp.hovered() {
+                                            ui.painter().rect_stroke(
+                                                rect.expand(2.0),
+                                                CornerRadius::same(14),
+                                                Stroke::new(1.5, Color32::WHITE),
+                                                egui::StrokeKind::Outside,
+                                            );
+                                        }
+                                        let stem = path
+                                            .file_stem()
+                                            .and_then(|s| s.to_str())
+                                            .unwrap_or("Character");
+                                        if resp.on_hover_text(stem).clicked() {
+                                            app.saved_profiles.set_avatar(
+                                                &server_url,
+                                                &username,
+                                                avatar,
+                                            );
+                                        }
+                                        if idx % 4 == 3 {
+                                            ui.end_row();
+                                        }
+                                    }
+                                });
+                        });
+                }
+            }
+            ui.separator();
+            ui.label(
+                RichText::new("Or use a custom profile photo (local PNG/JPG path)")
+                    .size(12.5)
+                    .color(colors.muted),
+            );
+            ui.add_sized(
+                [ui.available_width(), 34.0],
+                egui::TextEdit::singleline(&mut app.avatar_custom_path_input)
+                    .hint_text("C:\\path\\to\\avatar.png"),
+            );
+            ui.horizontal(|ui| {
+                if ui.button("Apply photo").clicked() {
+                    let path = app.avatar_custom_path_input.trim().to_owned();
+                    if !path.is_empty() {
+                        app.avatar_cache.invalidate(&path);
+                        app.saved_profiles.set_avatar(
+                            &server_url,
+                            &username,
+                            crate::saved_profiles::ProfileAvatar::CustomPath(path),
+                        );
+                    }
+                }
+                if ui.button("Reset to icon").clicked() {
+                    app.avatar_custom_path_input.clear();
+                    app.saved_profiles.set_avatar(
+                        &server_url,
+                        &username,
+                        crate::saved_profiles::ProfileAvatar::Preset(0),
+                    );
+                }
+            });
+        });
+    app.avatar_picker_open = open;
+}
+
 fn draw_sign_in_card(ui: &mut egui::Ui, app: &mut KattriApp, colors: Palette, error: Option<&str>) {
-    ui.add_space(28.0);
+    ui.add_space(36.0);
+    let server_preview = app.visible_server_preview().cloned();
+    let heading = if server_preview.is_some() {
+        let profiles = app.saved_profiles.for_server(app.server_url.trim());
+        if !profiles.is_empty() && !app.sign_in_show_form {
+            "Who's watching?"
+        } else {
+            ui_text(ids::CONNECT_BUTTON_SUBMIT)
+        }
+    } else {
+        "Connect to Jellyfin"
+    };
     ui.label(
-        RichText::new(ui_text(ids::BROWSE_HEADING))
-            .size(13.0)
-            .strong()
-            .color(colors.accent),
-    );
-    ui.label(
-        RichText::new(ui_text(ids::CONNECT_BUTTON_SUBMIT))
-            .size(30.0)
+        RichText::new(heading)
+            .size(32.0)
             .strong()
             .color(colors.text),
     );
-    ui.add_space(8.0);
-    ui.label(
-        RichText::new(ui_text(ids::CONNECT_INTRO))
-            .size(14.0)
-            .color(colors.muted),
-    );
-    ui.add_space(24.0);
+    ui.add_space(20.0);
 
     egui::Frame::new()
         .fill(colors.panel)
         .stroke(Stroke::new(1.0, colors.divider))
         .corner_radius(CornerRadius::same(18))
-        .inner_margin(egui::Margin::same(24))
+        .inner_margin(egui::Margin::same(28))
         .show(ui, |ui| {
-            ui.set_min_width(430.0_f32.min(ui.available_width()));
+            ui.set_min_width(480.0_f32.min(ui.available_width()));
             let mut quick_connect_probe_requested = false;
-            let saved_servers = app
-                .saved_servers
-                .entries()
-                .iter()
-                .map(|entry| {
-                    (
-                        entry.display_name().to_owned(),
-                        entry.base_url().to_owned(),
-                        entry.allow_insecure_remote_http(),
+            let quick_connect_active = app.quick_connect.is_some();
+
+            if let Some(server) = server_preview {
+                let version = server
+                    .version
+                    .as_deref()
+                    .unwrap_or(ui_text(ids::SHELL_SERVER_VERSION_UNKNOWN));
+                ui.horizontal(|ui| {
+                    ui.label(
+                        RichText::new(format!("{} · v{}", server.name, version))
+                            .size(13.5)
+                            .strong()
+                            .color(colors.muted),
+                    );
+                    ui.with_layout(egui::Layout::right_to_left(Align::Center), |ui| {
+                        if ui.button("Switch server").clicked() {
+                            app.clear_server_selection();
+                        }
+                    });
+                });
+                ui.add_space(16.0);
+
+                let saved_profiles: Vec<_> = app
+                    .saved_profiles
+                    .for_server(app.server_url.trim())
+                    .into_iter()
+                    .cloned()
+                    .collect();
+                if !saved_profiles.is_empty() && !app.sign_in_show_form {
+                    let mut chosen_user: Option<String> = None;
+                    let mut add_account = false;
+                    ui.horizontal_wrapped(|ui| {
+                        ui.spacing_mut().item_spacing = egui::vec2(20.0, 16.0);
+                        for profile in &saved_profiles {
+                            let custom_tex = match &profile.avatar {
+                                crate::saved_profiles::ProfileAvatar::CustomPath(path) => {
+                                    app.avatar_cache.get_or_load(ui.ctx(), path)
+                                }
+                                crate::saved_profiles::ProfileAvatar::Preset(_) => None,
+                            };
+                            if avatars::avatar_card(
+                                ui,
+                                &profile.username,
+                                &profile.username,
+                                &profile.avatar,
+                                custom_tex.as_ref(),
+                                92.0,
+                            )
+                            .clicked()
+                            {
+                                chosen_user = Some(profile.username.clone());
+                            }
+                        }
+                        let (add_rect, add_resp) =
+                            ui.allocate_exact_size(egui::vec2(92.0, 120.0), egui::Sense::click());
+                        let tile_rect =
+                            egui::Rect::from_min_size(add_rect.left_top(), egui::vec2(92.0, 92.0));
+                        ui.painter()
+                            .rect_filled(tile_rect, CornerRadius::same(14), colors.raised);
+                        ui.painter().rect_stroke(
+                            tile_rect,
+                            CornerRadius::same(14),
+                            Stroke::new(
+                                if add_resp.hovered() { 2.0 } else { 1.0 },
+                                if add_resp.hovered() {
+                                    Color32::WHITE
+                                } else {
+                                    colors.divider
+                                },
+                            ),
+                            egui::StrokeKind::Inside,
+                        );
+                        ui.painter().text(
+                            tile_rect.center(),
+                            egui::Align2::CENTER_CENTER,
+                            "+",
+                            FontId::proportional(34.0),
+                            colors.text,
+                        );
+                        ui.painter().text(
+                            egui::pos2(add_rect.center().x, tile_rect.bottom() + 14.0),
+                            egui::Align2::CENTER_CENTER,
+                            "Add account",
+                            FontId::proportional(14.0),
+                            colors.muted,
+                        );
+                        if add_resp.clicked() {
+                            add_account = true;
+                        }
+                    });
+                    if let Some(user) = chosen_user {
+                        app.sign_in_with_saved_profile(&user);
+                    } else if add_account {
+                        app.username.clear();
+                        app.sign_in_show_form = true;
+                    }
+                } else {
+                    if !saved_profiles.is_empty() {
+                        if ui.button("← Back to profiles").clicked() {
+                            app.sign_in_show_form = false;
+                        }
+                        ui.add_space(10.0);
+                    }
+                    ui.label(
+                        RichText::new(ui_text(ids::CONNECT_FIELD_USERNAME))
+                            .strong()
+                            .color(colors.text),
+                    );
+                    let username_response = ui.add_sized(
+                        [ui.available_width(), 40.0],
+                        egui::TextEdit::singleline(&mut app.username)
+                            .hint_text(ui_text(ids::CONNECT_HINT_USERNAME))
+                            .desired_width(f32::INFINITY),
+                    );
+                    username_response.widget_info(|| {
+                        egui::WidgetInfo::labeled(
+                            egui::Role::TextInput,
+                            true,
+                            accessible_name(
+                                ids::ACCESS_CONNECT_USERNAME,
+                                ui_text(ids::ACCESS_CONNECT_USERNAME),
+                            ),
+                        )
+                    });
+                    ui.add_space(12.0);
+                    ui.label(
+                        RichText::new(ui_text(ids::CONNECT_FIELD_PASSWORD))
+                            .strong()
+                            .color(colors.text),
+                    );
+                    let password_response = ui.add_sized(
+                        [ui.available_width(), 40.0],
+                        egui::TextEdit::singleline(&mut *app.password_input)
+                            .password(true)
+                            .hint_text(ui_text(ids::CONNECT_HINT_PASSWORD))
+                            .desired_width(f32::INFINITY),
+                    );
+                    // Labels only: the password value must not reach the accessibility tree.
+                    password_response.widget_info(|| {
+                        egui::WidgetInfo::labeled(
+                            egui::Role::TextInput,
+                            true,
+                            accessible_name(
+                                ids::ACCESS_CONNECT_PASSWORD,
+                                ui_text(ids::ACCESS_CONNECT_PASSWORD),
+                            ),
+                        )
+                    });
+                    if app.saved_sign_in_available != Some(false) {
+                        ui.add_space(8.0);
+                        ui.checkbox(
+                            &mut app.remember_sign_in,
+                            ui_text(ids::CONNECT_OPTION_REMEMBER_SIGN_IN),
+                        )
+                        .on_hover_text(ui_text(ids::CONNECT_NOTE_REMEMBER_SIGN_IN));
+                    }
+                    ui.add_space(16.0);
+                    if with_access_name(
+                        ui.button(ui_text(ids::CONNECT_BUTTON_SUBMIT)),
+                        egui::Role::Button,
+                        ids::ACCESS_CONNECT_SUBMIT,
                     )
-                })
-                .collect::<Vec<_>>();
-            if !saved_servers.is_empty() {
-                ui.label(
-                    RichText::new(ui_text(ids::CONNECT_SAVED_SERVERS))
-                        .strong()
-                        .color(colors.text),
-                );
-                ui.horizontal_wrapped(|ui| {
+                    .clicked()
+                    {
+                        app.start_connection();
+                    }
+                    ui.add_space(8.0);
+                    ui.horizontal(|ui| {
+                        if quick_connect_active {
+                            if ui
+                                .button(ui_text(ids::CONNECT_BUTTON_CANCEL_QUICK_CONNECT))
+                                .clicked()
+                            {
+                                app.cancel_quick_connect();
+                            }
+                        } else if app.quick_connect_available()
+                            && ui
+                                .button(ui_text(ids::CONNECT_BUTTON_USE_QUICK_CONNECT))
+                                .clicked()
+                        {
+                            app.start_quick_connect();
+                        }
+                        if !quick_connect_active
+                            && ui.button(ui_text(ids::FORGOT_PASSWORD_BUTTON)).clicked()
+                        {
+                            app.start_forgot_password();
+                        }
+                        if !quick_connect_active
+                            && !app.quick_connect_available()
+                            && app.quick_connect_check_pending()
+                        {
+                            ui.label(
+                                RichText::new(ui_text(ids::CONNECT_STATUS_CHECKING_QUICK_CONNECT))
+                                    .color(colors.muted),
+                            );
+                        }
+                        if let Some(flow) = app.quick_connect.as_ref() {
+                            if let Some(code) = pending_code(flow.state()) {
+                                ui.label(
+                                    RichText::new(code).size(22.0).strong().color(colors.accent),
+                                );
+                            }
+                            if let Some(status) = status_text(flow.state()) {
+                                ui.label(RichText::new(status).color(colors.muted));
+                            }
+                        }
+                    });
+                }
+            } else {
+                let saved_servers = app
+                    .saved_servers
+                    .entries()
+                    .iter()
+                    .map(|entry| {
+                        (
+                            entry.display_name().to_owned(),
+                            entry.base_url().to_owned(),
+                            entry.allow_insecure_remote_http(),
+                        )
+                    })
+                    .collect::<Vec<_>>();
+                if !saved_servers.is_empty() {
+                    ui.label(
+                        RichText::new(ui_text(ids::CONNECT_SAVED_SERVERS))
+                            .strong()
+                            .color(colors.text),
+                    );
+                    ui.add_space(6.0);
                     for (name, url, allow_http) in saved_servers {
-                        if ui.button(name).clicked() {
+                        let resp = ui.add_sized(
+                            [ui.available_width(), 44.0],
+                            egui::Button::new(
+                                RichText::new(format!("{name}   ·   {url}")).color(colors.text),
+                            )
+                            .fill(colors.raised)
+                            .corner_radius(CornerRadius::same(10)),
+                        );
+                        if resp.clicked() {
                             app.select_saved_server(&url, allow_http);
                             quick_connect_probe_requested = true;
                         }
                     }
-                });
-                ui.add_space(12.0);
-            }
-            if let Some(notice) = app.saved_servers.notice() {
-                ui.label(RichText::new(notice).color(colors.warning));
-                ui.add_space(8.0);
-            }
-            if let Some(address) = ui
-                .add_enabled_ui(app.quick_connect.is_none(), server_discovery::show)
-                .inner
-            {
-                app.server_url = address;
-                app.allow_insecure_remote_http = false;
-                app.server_address_changed(duration_from_egui_time(ui.input(|input| input.time)));
-                quick_connect_probe_requested = true;
-            }
-            ui.label(
-                RichText::new(ui_text(ids::CONNECT_FIELD_SERVER_ADDRESS))
-                    .strong()
-                    .color(colors.text),
-            );
-            let quick_connect_active = app.quick_connect.is_some();
-            let server_address_response = ui
-                .add_enabled_ui(!quick_connect_active, |ui| {
-                    ui.add_sized(
-                        [ui.available_width(), 40.0],
-                        egui::TextEdit::singleline(&mut app.server_url)
-                            .hint_text(ui_text(ids::CONNECT_HINT_SERVER_ADDRESS))
-                            .desired_width(f32::INFINITY),
-                    )
-                })
-                .inner;
-            server_address_response.widget_info(|| {
-                egui::WidgetInfo::labeled(
-                    egui::Role::TextInput,
-                    !quick_connect_active,
-                    accessible_name(
-                        ids::ACCESS_CONNECT_SERVER_ADDRESS,
-                        ui_text(ids::ACCESS_CONNECT_SERVER_ADDRESS),
-                    ),
-                )
-            });
-            if server_address_response.changed() {
-                app.server_address_changed(duration_from_egui_time(ui.input(|input| input.time)));
-                quick_connect_probe_requested = true;
-            }
-
-            let is_http = app
-                .server_url
-                .trim()
-                .to_ascii_lowercase()
-                .starts_with("http://");
-            if is_http {
-                ui.add_space(16.0);
-                let opt_in_response = with_access_name(
-                    ui.checkbox(
-                        &mut app.allow_insecure_remote_http,
-                        ui_text(ids::CONNECT_OPTION_ALLOW_PUBLIC_HTTP),
-                    ),
-                    egui::Role::CheckBox,
-                    ids::ACCESS_CONNECT_ALLOW_PUBLIC_HTTP,
+                    ui.add_space(16.0);
+                }
+                if let Some(notice) = app.saved_servers.notice() {
+                    ui.label(RichText::new(notice).color(colors.warning));
+                    ui.add_space(8.0);
+                }
+                ui.label(
+                    RichText::new(ui_text(ids::CONNECT_FIELD_SERVER_ADDRESS))
+                        .strong()
+                        .color(colors.text),
                 );
-                if opt_in_response.changed() {
+                let server_address_response = ui
+                    .add_enabled_ui(!quick_connect_active, |ui| {
+                        ui.add_sized(
+                            [ui.available_width(), 40.0],
+                            egui::TextEdit::singleline(&mut app.server_url)
+                                .hint_text(ui_text(ids::CONNECT_HINT_SERVER_ADDRESS))
+                                .desired_width(f32::INFINITY),
+                        )
+                    })
+                    .inner;
+                server_address_response.widget_info(|| {
+                    egui::WidgetInfo::labeled(
+                        egui::Role::TextInput,
+                        !quick_connect_active,
+                        accessible_name(
+                            ids::ACCESS_CONNECT_SERVER_ADDRESS,
+                            ui_text(ids::ACCESS_CONNECT_SERVER_ADDRESS),
+                        ),
+                    )
+                });
+                if server_address_response.changed() {
                     app.server_address_changed(duration_from_egui_time(
                         ui.input(|input| input.time),
                     ));
                     quick_connect_probe_requested = true;
                 }
-            }
 
-            if let Some(server) = app.visible_server_preview() {
-                let version = server
-                    .version
-                    .as_deref()
-                    .unwrap_or(ui_text(ids::SHELL_SERVER_VERSION_UNKNOWN));
-                ui.label(
-                    RichText::new(ui_text_args(
-                        ids::CONNECT_SUMMARY_SERVER,
-                        &[("name", &server.name), ("version", version)],
-                    ))
-                    .strong()
-                    .color(colors.text),
-                );
-                ui.add_space(12.0);
-                ui.label(
-                    RichText::new(ui_text(ids::CONNECT_FIELD_USERNAME))
-                        .strong()
-                        .color(colors.text),
-                );
-                let username_response = ui.add_sized(
-                    [ui.available_width(), 40.0],
-                    egui::TextEdit::singleline(&mut app.username)
-                        .hint_text(ui_text(ids::CONNECT_HINT_USERNAME))
-                        .desired_width(f32::INFINITY),
-                );
-                username_response.widget_info(|| {
-                    egui::WidgetInfo::labeled(
-                        egui::Role::TextInput,
-                        true,
-                        accessible_name(
-                            ids::ACCESS_CONNECT_USERNAME,
-                            ui_text(ids::ACCESS_CONNECT_USERNAME),
+                let is_http = app
+                    .server_url
+                    .trim()
+                    .to_ascii_lowercase()
+                    .starts_with("http://");
+                if is_http {
+                    ui.add_space(12.0);
+                    let opt_in_response = with_access_name(
+                        ui.checkbox(
+                            &mut app.allow_insecure_remote_http,
+                            ui_text(ids::CONNECT_OPTION_ALLOW_PUBLIC_HTTP),
                         ),
-                    )
-                });
-                ui.add_space(12.0);
-                ui.label(
-                    RichText::new(ui_text(ids::CONNECT_FIELD_PASSWORD))
-                        .strong()
-                        .color(colors.text),
-                );
-                let password_response = ui.add_sized(
-                    [ui.available_width(), 40.0],
-                    egui::TextEdit::singleline(&mut *app.password_input)
-                        .password(true)
-                        .hint_text(ui_text(ids::CONNECT_HINT_PASSWORD))
-                        .desired_width(f32::INFINITY),
-                );
-                // Labels only: the password value must not reach the accessibility tree.
-                password_response.widget_info(|| {
-                    egui::WidgetInfo::labeled(
-                        egui::Role::TextInput,
-                        true,
-                        accessible_name(
-                            ids::ACCESS_CONNECT_PASSWORD,
-                            ui_text(ids::ACCESS_CONNECT_PASSWORD),
-                        ),
-                    )
-                });
-                if app.saved_sign_in_available != Some(false) {
-                    ui.add_space(8.0);
-                    ui.checkbox(
-                        &mut app.remember_sign_in,
-                        ui_text(ids::CONNECT_OPTION_REMEMBER_SIGN_IN),
-                    )
-                    .on_hover_text(ui_text(ids::CONNECT_NOTE_REMEMBER_SIGN_IN));
-                }
-            } else {
-                ui.add_space(12.0);
-                if app.server_check_pending() {
-                    ui.label(
-                        RichText::new(ui_text(ids::CONNECT_CHECKING_SERVER)).color(colors.muted),
+                        egui::Role::CheckBox,
+                        ids::ACCESS_CONNECT_ALLOW_PUBLIC_HTTP,
                     );
-                } else if ui
-                    .button(ui_text(ids::CONNECT_BUTTON_CHECK_SERVER))
-                    .clicked()
-                {
-                    app.check_current_server();
+                    if opt_in_response.changed() {
+                        app.server_address_changed(duration_from_egui_time(
+                            ui.input(|input| input.time),
+                        ));
+                        quick_connect_probe_requested = true;
+                    }
                 }
+                ui.add_space(14.0);
+                ui.horizontal(|ui| {
+                    if app.server_check_pending() {
+                        ui.label(
+                            RichText::new(ui_text(ids::CONNECT_CHECKING_SERVER))
+                                .color(colors.muted),
+                        );
+                    } else if ui
+                        .button(ui_text(ids::CONNECT_BUTTON_CHECK_SERVER))
+                        .clicked()
+                    {
+                        app.check_current_server();
+                    }
+                    if let Some(address) = ui
+                        .add_enabled_ui(app.quick_connect.is_none(), server_discovery::show)
+                        .inner
+                    {
+                        app.server_url = address;
+                        app.allow_insecure_remote_http = false;
+                        app.server_address_changed(duration_from_egui_time(
+                            ui.input(|input| input.time),
+                        ));
+                        quick_connect_probe_requested = true;
+                    }
+                });
                 if let Some(message) = app.server_check_error.as_deref() {
+                    ui.add_space(8.0);
                     ui.label(RichText::new(message).color(colors.danger));
                 }
             }
@@ -1749,55 +2185,6 @@ fn draw_sign_in_card(ui: &mut egui::Ui, app: &mut KattriApp, colors: Palette, er
                 ui.add_space(10.0);
                 ui.label(RichText::new(notice).color(colors.muted));
             }
-            ui.add_space(18.0);
-            if app.visible_server_preview().is_some()
-                && with_access_name(
-                    ui.button(ui_text(ids::CONNECT_BUTTON_SUBMIT)),
-                    egui::Role::Button,
-                    ids::ACCESS_CONNECT_SUBMIT,
-                )
-                .clicked()
-            {
-                app.start_connection();
-            }
-            ui.horizontal(|ui| {
-                if quick_connect_active {
-                    if ui
-                        .button(ui_text(ids::CONNECT_BUTTON_CANCEL_QUICK_CONNECT))
-                        .clicked()
-                    {
-                        app.cancel_quick_connect();
-                    }
-                } else if app.quick_connect_available()
-                    && ui
-                        .button(ui_text(ids::CONNECT_BUTTON_USE_QUICK_CONNECT))
-                        .clicked()
-                {
-                    app.start_quick_connect();
-                }
-                if !quick_connect_active
-                    && ui.button(ui_text(ids::FORGOT_PASSWORD_BUTTON)).clicked()
-                {
-                    app.start_forgot_password();
-                }
-                if !quick_connect_active
-                    && !app.quick_connect_available()
-                    && app.quick_connect_check_pending()
-                {
-                    ui.label(
-                        RichText::new(ui_text(ids::CONNECT_STATUS_CHECKING_QUICK_CONNECT))
-                            .color(colors.muted),
-                    );
-                }
-                if let Some(flow) = app.quick_connect.as_ref() {
-                    if let Some(code) = pending_code(flow.state()) {
-                        ui.label(RichText::new(code).size(22.0).strong().color(colors.accent));
-                    }
-                    if let Some(status) = status_text(flow.state()) {
-                        ui.label(RichText::new(status).color(colors.muted));
-                    }
-                }
-            });
             if quick_connect_probe_requested {
                 ui.ctx().request_repaint_after(Duration::from_millis(600));
             }
@@ -2207,11 +2594,17 @@ fn home_view(
         return;
     }
     let hero_id = app.home.hero_item_id();
-    let hero_backdrop = app
-        .home_hero_backdrop
+    let hero_backdrop = hero_id
         .as_ref()
-        .filter(|(id, _)| Some(id) == hero_id.as_ref())
-        .map(|(_, texture)| egui::load::SizedTexture::new(texture.id(), texture.size_vec2()));
+        .and_then(|id| {
+            app.home_hero_backdrops.get(id).or_else(|| {
+                app.home_hero_backdrop
+                    .as_ref()
+                    .filter(|(shown, _)| shown == id)
+                    .map(|(_, texture)| texture)
+            })
+        })
+        .map(|texture| egui::load::SizedTexture::new(texture.id(), texture.size_vec2()));
     let reduce_motion = app.reduce_motion;
     let auto_rotate = app.settings.settings().general.home_hero_auto_rotate;
     let interval_seconds = app.settings.settings().general.home_hero_rotation_seconds as f64;
@@ -4047,29 +4440,147 @@ fn details_panel(
                         });
                 }
                 if item.item_type.as_deref() == Some("Episode") && !app.season_siblings.is_empty() {
-                    ui.add_space(14.0);
+                    ui.add_space(16.0);
                     ui.heading(ui_text(ids::DETAIL_MORE_FROM_SEASON));
+                    ui.add_space(8.0);
                     egui::ScrollArea::horizontal()
                         .id_salt("detail_season_siblings")
                         .auto_shrink([false, true])
                         .show(ui, |ui| {
                             ui.horizontal(|ui| {
+                                ui.spacing_mut().item_spacing.x = 14.0;
                                 for sibling in &app.season_siblings {
-                                    let label = episode_display_label(sibling);
-                                    let button = if let Some(texture) =
-                                        app.episode_thumbnails.get(&sibling.id)
-                                    {
-                                        egui::Button::image_and_text(
-                                            egui::Image::new((
-                                                texture.id(),
-                                                egui::vec2(96.0, 54.0),
-                                            )),
-                                            label,
-                                        )
+                                    let card_w = 220.0;
+                                    let thumb_h = 124.0;
+                                    let (card_rect, resp) = ui.allocate_exact_size(
+                                        egui::vec2(card_w, thumb_h + 44.0),
+                                        egui::Sense::click(),
+                                    );
+                                    let resp = resp.on_hover_cursor(egui::CursorIcon::PointingHand);
+                                    let thumb_rect = egui::Rect::from_min_size(
+                                        card_rect.left_top(),
+                                        egui::vec2(card_w, thumb_h),
+                                    );
+                                    let rounding = CornerRadius::same(10);
+                                    ui.painter().rect_filled(
+                                        thumb_rect,
+                                        rounding,
+                                        Color32::from_gray(24),
+                                    );
+                                    if let Some(texture) = app.episode_thumbnails.get(&sibling.id) {
+                                        ui.painter().image(
+                                            texture.id(),
+                                            thumb_rect,
+                                            egui::Rect::from_min_max(
+                                                egui::pos2(0.0, 0.0),
+                                                egui::pos2(1.0, 1.0),
+                                            ),
+                                            Color32::WHITE,
+                                        );
+                                    }
+                                    let border_color = if resp.hovered() || resp.has_focus() {
+                                        Color32::WHITE
                                     } else {
-                                        egui::Button::new(label)
+                                        Color32::from_white_alpha(28)
                                     };
-                                    if ui.add(button.min_size(egui::vec2(0.0, 54.0))).clicked() {
+                                    ui.painter().rect_stroke(
+                                        thumb_rect,
+                                        rounding,
+                                        Stroke::new(
+                                            if resp.hovered() { 2.0 } else { 1.0 },
+                                            border_color,
+                                        ),
+                                        egui::StrokeKind::Inside,
+                                    );
+                                    if let Some(code) =
+                                        match (sibling.parent_index_number, sibling.index_number) {
+                                            (Some(s), Some(e)) => Some(format!("S{s} · E{e}")),
+                                            (None, Some(e)) => Some(format!("E{e}")),
+                                            _ => None,
+                                        }
+                                    {
+                                        let badge_galley = ui.painter().layout_no_wrap(
+                                            code,
+                                            FontId::proportional(11.5),
+                                            Color32::WHITE,
+                                        );
+                                        let pad = egui::vec2(6.0, 2.0);
+                                        let badge_rect = egui::Rect::from_min_size(
+                                            egui::pos2(
+                                                thumb_rect.left() + 6.0,
+                                                thumb_rect.bottom()
+                                                    - badge_galley.size().y
+                                                    - pad.y * 2.0
+                                                    - 8.0,
+                                            ),
+                                            badge_galley.size() + pad * 2.0,
+                                        );
+                                        ui.painter().rect_filled(
+                                            badge_rect,
+                                            CornerRadius::same(5),
+                                            Color32::from_black_alpha(190),
+                                        );
+                                        ui.painter().galley(
+                                            badge_rect.left_top() + pad,
+                                            badge_galley,
+                                            Color32::WHITE,
+                                        );
+                                    }
+                                    if let Some(user_data) = sibling.user_data.as_ref()
+                                        && let (Some(pos), Some(total)) = (
+                                            user_data.playback_position_ticks,
+                                            sibling.run_time_ticks,
+                                        )
+                                        && pos > 0
+                                        && total > 0
+                                    {
+                                        let frac = (pos as f32 / total as f32).clamp(0.0, 1.0);
+                                        let bar = egui::Rect::from_min_max(
+                                            egui::pos2(
+                                                thumb_rect.left(),
+                                                thumb_rect.bottom() - 3.0,
+                                            ),
+                                            egui::pos2(
+                                                thumb_rect.left() + thumb_rect.width() * frac,
+                                                thumb_rect.bottom(),
+                                            ),
+                                        );
+                                        ui.painter().rect_filled(bar, 0.0, colors.accent);
+                                    }
+                                    let mut title_job = egui::text::LayoutJob::simple_singleline(
+                                        sibling.name.clone(),
+                                        FontId::proportional(13.5),
+                                        if resp.hovered() {
+                                            Color32::WHITE
+                                        } else {
+                                            colors.text
+                                        },
+                                    );
+                                    title_job.wrap =
+                                        egui::text::TextWrapping::truncate_at_width(card_w);
+                                    let title_galley = ui.painter().layout_job(title_job);
+                                    ui.painter().galley(
+                                        egui::pos2(
+                                            thumb_rect.left() + 2.0,
+                                            thumb_rect.bottom() + 6.0,
+                                        ),
+                                        title_galley,
+                                        colors.text,
+                                    );
+                                    if let Some(rt) = detail::format_runtime(sibling.run_time_ticks)
+                                    {
+                                        ui.painter().text(
+                                            egui::pos2(
+                                                thumb_rect.left() + 2.0,
+                                                thumb_rect.bottom() + 25.0,
+                                            ),
+                                            egui::Align2::LEFT_TOP,
+                                            rt,
+                                            FontId::proportional(11.5),
+                                            colors.muted,
+                                        );
+                                    }
+                                    if resp.clicked() {
                                         sibling_to_open = Some(sibling.id.clone());
                                     }
                                 }
@@ -4482,10 +4993,11 @@ struct PlayButtonRequest {
 }
 
 fn hero_secondary_button(label: &str, min_width: f32) -> egui::Button<'_> {
-    egui::Button::new(RichText::new(label).size(16.0))
-        .fill(Color32::from_white_alpha(46))
-        .corner_radius(CornerRadius::same(24))
-        .min_size(egui::vec2(min_width, 48.0))
+    egui::Button::new(RichText::new(label).size(14.5).color(Color32::WHITE))
+        .fill(Color32::from_black_alpha(115))
+        .stroke(Stroke::new(1.0, Color32::from_white_alpha(48)))
+        .corner_radius(CornerRadius::same(22))
+        .min_size(egui::vec2(min_width.min(110.0), 42.0))
 }
 
 fn detail_play_buttons(
@@ -4530,13 +5042,13 @@ fn detail_play_buttons(
                 };
                 let primary = egui::Button::new(
                     RichText::new(primary_label)
-                        .size(17.0)
+                        .size(16.0)
                         .strong()
                         .color(colors.background),
                 )
                 .fill(colors.accent)
-                .corner_radius(CornerRadius::same(24))
-                .min_size(egui::vec2(150.0, 48.0));
+                .corner_radius(CornerRadius::same(22))
+                .min_size(egui::vec2(156.0, 42.0));
                 if ui.add_enabled(!busy, primary).clicked() {
                     play_requests.start_over = Some(false);
                 }

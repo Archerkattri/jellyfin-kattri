@@ -364,7 +364,7 @@ impl DetailPanel {
             .id_salt(("detail_chapters", &item.id))
             .show(ui, |ui| {
                 ui.horizontal(|ui| {
-                    ui.spacing_mut().item_spacing.x = 10.0;
+                    ui.spacing_mut().item_spacing.x = 12.0;
                     for (index, chapter) in chapters.iter().take(64).enumerate() {
                         let name = chapter
                             .name
@@ -375,26 +375,82 @@ impl DetailPanel {
                             .unwrap_or_else(|| format!("Chapter {}", index + 1));
                         let ticks = chapter.start_position_ticks.unwrap_or(0);
                         let timestamp = format_chapter_timestamp(ticks);
-                        let card = egui::Frame::group(ui.style())
-                            .inner_margin(egui::Margin::symmetric(12, 8))
-                            .show(ui, |ui| {
-                                ui.set_min_width(140.0);
-                                ui.vertical(|ui| {
-                                    if let Some(texture) = chapter_texture(index) {
-                                        ui.image((texture, egui::vec2(144.0, 81.0)));
-                                    }
-                                    ui.label(RichText::new(&name).strong().size(13.0));
-                                    ui.label(
-                                        RichText::new(&timestamp)
-                                            .small()
-                                            .color(Color32::from_gray(170)),
-                                    );
-                                });
-                            });
-                        let response = card
-                            .response
-                            .interact(egui::Sense::click())
-                            .on_hover_cursor(egui::CursorIcon::PointingHand);
+                        let card_w = 200.0;
+                        let thumb_h = 112.0;
+                        let (card_rect, response) = ui.allocate_exact_size(
+                            egui::vec2(card_w, thumb_h + 28.0),
+                            egui::Sense::click(),
+                        );
+                        let response = response.on_hover_cursor(egui::CursorIcon::PointingHand);
+                        let thumb_rect = egui::Rect::from_min_size(
+                            card_rect.left_top(),
+                            egui::vec2(card_w, thumb_h),
+                        );
+                        let rounding = egui::CornerRadius::same(10);
+                        ui.painter()
+                            .rect_filled(thumb_rect, rounding, Color32::from_gray(24));
+                        if let Some(texture) = chapter_texture(index) {
+                            ui.painter().image(
+                                texture,
+                                thumb_rect,
+                                egui::Rect::from_min_max(
+                                    egui::pos2(0.0, 0.0),
+                                    egui::pos2(1.0, 1.0),
+                                ),
+                                Color32::WHITE,
+                            );
+                        }
+                        let border_color = if response.hovered() || response.has_focus() {
+                            Color32::WHITE
+                        } else {
+                            Color32::from_white_alpha(28)
+                        };
+                        ui.painter().rect_stroke(
+                            thumb_rect,
+                            rounding,
+                            egui::Stroke::new(
+                                if response.hovered() { 2.0 } else { 1.0 },
+                                border_color,
+                            ),
+                            egui::StrokeKind::Inside,
+                        );
+                        // Timestamp pill in bottom-right corner of the thumbnail.
+                        let ts_galley = ui.painter().layout_no_wrap(
+                            timestamp.clone(),
+                            egui::FontId::proportional(11.5),
+                            Color32::WHITE,
+                        );
+                        let ts_pad = egui::vec2(6.0, 2.0);
+                        let ts_rect = egui::Rect::from_min_size(
+                            egui::pos2(
+                                thumb_rect.right() - ts_galley.size().x - ts_pad.x * 2.0 - 6.0,
+                                thumb_rect.bottom() - ts_galley.size().y - ts_pad.y * 2.0 - 6.0,
+                            ),
+                            ts_galley.size() + ts_pad * 2.0,
+                        );
+                        ui.painter().rect_filled(
+                            ts_rect,
+                            egui::CornerRadius::same(5),
+                            Color32::from_black_alpha(190),
+                        );
+                        ui.painter()
+                            .galley(ts_rect.left_top() + ts_pad, ts_galley, Color32::WHITE);
+                        let mut title_job = egui::text::LayoutJob::simple_singleline(
+                            name.clone(),
+                            egui::FontId::proportional(13.5),
+                            if response.hovered() {
+                                Color32::WHITE
+                            } else {
+                                Color32::from_gray(230)
+                            },
+                        );
+                        title_job.wrap = egui::text::TextWrapping::truncate_at_width(card_w);
+                        let title_galley = ui.painter().layout_job(title_job);
+                        ui.painter().galley(
+                            egui::pos2(thumb_rect.left() + 2.0, thumb_rect.bottom() + 6.0),
+                            title_galley,
+                            Color32::WHITE,
+                        );
                         response.widget_info(|| {
                             egui::WidgetInfo::labeled(
                                 egui::Role::Button,
