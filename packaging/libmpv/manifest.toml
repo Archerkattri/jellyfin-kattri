@@ -19,22 +19,22 @@
 schema_version = 1
 
 [platforms.windows-x64]
-libmpv_version = "mpv git fa0534a729 (zhongfly/mpv-winbuild release 2026-10-23-fa0534a729)"
-source_url = "https://github.com/zhongfly/mpv-winbuild/releases/tag/2026-10-23-fa0534a729"
-url = "https://github.com/zhongfly/mpv-winbuild/releases/download/2026-10-23-fa0534a729/mpv-dev-lgpl-x86_64-20261023-git-fa0534a729.7z"
-archive_name = "mpv-dev-lgpl-x86_64-20261023-git-fa0534a729.7z"
-sha256 = "7bde835900796b57b46cc5a1b497a356f390dec35ee403a8972e3dd3160b71ca"
+libmpv_version = "mpv git 6a98198312 (zhongfly/mpv-winbuild release 2026-12-01-6a98198312)"
+source_url = "https://github.com/zhongfly/mpv-winbuild/releases/tag/2026-12-01-6a98198312"
+url = "https://github.com/zhongfly/mpv-winbuild/releases/download/2026-12-01-6a98198312/mpv-dev-lgpl-x86_64-20261201-git-6a98198312.7z"
+archive_name = "mpv-dev-lgpl-x86_64-20261201-git-6a98198312.7z"
+sha256 = "959c8eb3335488a296f905defac267e5257b9eb34d1fd64b07019701cdd9df6b"
 library_member = "libmpv-2.dll"
 license = "LGPL build per the upstream compile-lgpl-libmpv.patch (mpv gpl=false, FFmpeg without --enable-gpl but with --enable-version3, so LGPL-3.0); test build pending legal review L1, L2, L7"
 status = "pinned"
 todo = ""
 
 [platforms.windows-arm64]
-libmpv_version = "mpv git fa0534a729 (zhongfly/mpv-winbuild release 2026-10-23-fa0534a729)"
-source_url = "https://github.com/zhongfly/mpv-winbuild/releases/tag/2026-10-23-fa0534a729"
-url = "https://github.com/zhongfly/mpv-winbuild/releases/download/2026-10-23-fa0534a729/mpv-dev-lgpl-aarch64-20261023-git-fa0534a729.7z"
-archive_name = "mpv-dev-lgpl-aarch64-20261023-git-fa0534a729.7z"
-sha256 = "1a062c69341e010b5f934362bd2543f5e59ea71ef1a1f4cb3fe4259639b2d404"
+libmpv_version = "mpv git 6a98198312 (zhongfly/mpv-winbuild release 2026-12-01-6a98198312)"
+source_url = "https://github.com/zhongfly/mpv-winbuild/releases/tag/2026-12-01-6a98198312"
+url = "https://github.com/zhongfly/mpv-winbuild/releases/download/2026-12-01-6a98198312/mpv-dev-lgpl-aarch64-20261201-git-6a98198312.7z"
+archive_name = "mpv-dev-lgpl-aarch64-20261201-git-6a98198312.7z"
+sha256 = "c000dc019ae55dea2e972567abafc18227c46678e4b0432f3796561bba2ac994"
 library_member = "libmpv-2.dll"
 license = "LGPL build per the upstream compile-lgpl-libmpv.patch (mpv gpl=false, FFmpeg without --enable-gpl but with --enable-version3, so LGPL-3.0); test build pending legal review L1, L2, L7"
 status = "pinned"

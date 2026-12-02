@@ -2853,15 +2853,14 @@ fn ellipsized_label(
 }
 
 fn estimated_finish_time(elapsed: Duration, total: Duration, speed: f64) -> Option<String> {
-    use chrono::{Local, TimeDelta, Utc};
     let seconds = (total.saturating_sub(elapsed).as_secs_f64() / speed).ceil();
     if !seconds.is_finite() || !(0.0..=i32::MAX as f64).contains(&seconds) {
         return None;
     }
-    let finish = Utc::now()
-        .checked_add_signed(TimeDelta::seconds(seconds as i64))?
-        .with_timezone(&Local);
-    Some(format!("Ends {}", finish.format("%-I:%M %p")))
+    let finish = jiff::Zoned::now()
+        .checked_add(jiff::Span::new().seconds(seconds as i64))
+        .ok()?;
+    Some(format!("Ends {}", finish.strftime("%-I:%M %p")))
 }
 
 fn format_time(time: Duration) -> String {
