@@ -118,11 +118,9 @@ jobs:
             Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
 
       - name: Run libmpv runtime tests
-        run: >-
-          cargo test --locked -p mpv-render-proof
-          --test stream_snapshot_runtime --test controls_runtime
-          --test software_decode --test runtime_probe
-          -- --ignored --nocapture --test-threads=1
+        run: |
+          cargo test --locked -p mpv-render-proof --test stream_snapshot_runtime the_stream_snapshot_reads_the_playing_clip -- --ignored --nocapture --test-threads=1
+          cargo test --locked -p mpv-render-proof --test controls_runtime --test software_decode --test runtime_probe -- --ignored --nocapture --test-threads=1
 
   # ARM64 jobs run the same Rust checks on GitHub's standard ARM64 runners.
   # Native playback and installer acceptance require separate runtime validation.
