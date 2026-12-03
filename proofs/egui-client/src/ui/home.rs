@@ -206,7 +206,7 @@ impl HomeSections {
         match kind {
             HomeRowKind::ContinueWatching => self.continue_watching,
             HomeRowKind::NextUp => self.next_up,
-            HomeRowKind::Latest => self.latest,
+            HomeRowKind::LatestMovies | HomeRowKind::LatestShows => self.latest,
         }
     }
 
@@ -235,7 +235,7 @@ impl HomeSections {
     pub fn shows_catalog(self, kind: HomeCatalogKind) -> bool {
         match kind {
             HomeCatalogKind::Libraries => self.my_media,
-            HomeCatalogKind::Collections => self.collections,
+            HomeCatalogKind::Collections => false,
         }
     }
 }
@@ -244,7 +244,7 @@ impl HomeSections {
 pub struct HomeState {
     /// The sections drawn; hidden ones are neither drawn nor loaded.
     pub sections: HomeSections,
-    rows: [HomeRowState; 3],
+    rows: [HomeRowState; 4],
     suppressed_series_ids: BTreeSet<String>,
     hero: HeroBanner,
     /// Index into the current hero candidate list. `None` means "first candidate".
@@ -255,7 +255,6 @@ pub struct HomeState {
     collections_status: RowStatus,
     collections_request_id: u64,
     collections: Vec<HomeCard>,
-    collections_poster: PosterRow,
 }
 
 impl Default for HomeState {
@@ -271,7 +270,6 @@ impl Default for HomeState {
             collections_status: RowStatus::Idle,
             collections_request_id: 0,
             collections: Vec::new(),
-            collections_poster: PosterRow::default(),
         }
     }
 }
@@ -294,8 +292,6 @@ pub enum HomeAction {
     RetryCatalog(HomeCatalogKind),
     /// Open a library view in the paged catalog.
     OpenLibrary(MyMediaTile),
-    /// Browse the children of a box-set collection.
-    OpenCollection { id: String, name: String },
 }
 
 impl HomeState {
@@ -366,9 +362,11 @@ impl HomeState {
                     .into_iter()
                     .next()
                 }
-                HomeSection::Latest if self.sections.latest => {
-                    self.rows[row_index(HomeRowKind::Latest)].cards.first()
-                }
+                HomeSection::Latest if self.sections.latest => self.rows
+                    [row_index(HomeRowKind::LatestMovies)]
+                .cards
+                .first()
+                .or_else(|| self.rows[row_index(HomeRowKind::LatestShows)].cards.first()),
                 HomeSection::ContinueWatching
                 | HomeSection::NextUp
                 | HomeSection::Latest
@@ -516,20 +514,12 @@ impl HomeState {
         if self.sections.my_media && self.libraries_status == RowStatus::Idle {
             catalogs.push(HomeCatalogKind::Libraries);
         }
-        if self.sections.collections && self.collections_status == RowStatus::Idle {
-            catalogs.push(HomeCatalogKind::Collections);
-        }
         (rows, catalogs)
-    }
-
-    pub fn collections_are_visible(&self) -> bool {
-        !(self.collections_status == RowStatus::Ready && self.collections.is_empty())
     }
 
     /// Applies a graph-selected index to the matching poster row next frame.
     pub(super) fn queue_poster_focus(&mut self, group: HomePosterGroup, index: usize) {
         match group {
-            HomePosterGroup::Collections => self.collections_poster.queue_focus(index),
             HomePosterGroup::Row(kind) => self.row_mut(kind).poster.queue_focus(index),
         }
     }
@@ -587,7 +577,8 @@ impl HomeState {
                     ));
                 }
                 HomeSection::Latest if self.sections.latest => {
-                    candidates.extend(self.rows[row_index(HomeRowKind::Latest)].cards.iter());
+                    candidates.extend(self.rows[row_index(HomeRowKind::LatestMovies)].cards.iter());
+                    candidates.extend(self.rows[row_index(HomeRowKind::LatestShows)].cards.iter());
                 }
                 _ => {}
             }
@@ -643,7 +634,11 @@ fn combined_home_cards<'a>(
     for card in continue_watching
         .iter()
         .filter(|_| include_continue_watching)
-        .chain(next_up.iter().filter(|_| include_next_up))
+        .chain(
+            next_up
+                .iter()
+                .filter(|card| include_next_up && card.progress.is_none_or(|p| p <= 0.0)),
+        )
     {
         let series_id = card.media.series_id.as_deref().and_then(canonical_guid);
         if card_is_suppressed(card, suppressed_series_ids) {
@@ -678,9 +673,13 @@ fn visible_row_cards<'a>(
 ) -> Vec<&'a HomeCard> {
     cards
         .iter()
-        .filter(|card| {
-            !matches!(kind, HomeRowKind::ContinueWatching | HomeRowKind::NextUp)
-                || !card_is_suppressed(card, suppressed_series_ids)
+        .filter(|card| match kind {
+            HomeRowKind::ContinueWatching => !card_is_suppressed(card, suppressed_series_ids),
+            HomeRowKind::NextUp => {
+                !card_is_suppressed(card, suppressed_series_ids)
+                    && card.progress.is_none_or(|p| p <= 0.0)
+            }
+            HomeRowKind::LatestMovies | HomeRowKind::LatestShows => true,
         })
         .collect()
 }
@@ -694,7 +693,8 @@ fn row_index(kind: HomeRowKind) -> usize {
     match kind {
         HomeRowKind::ContinueWatching => 0,
         HomeRowKind::NextUp => 1,
-        HomeRowKind::Latest => 2,
+        HomeRowKind::LatestMovies => 2,
+        HomeRowKind::LatestShows => 3,
     }
 }
 
@@ -702,7 +702,8 @@ pub fn title_for(kind: HomeRowKind) -> &'static str {
     match kind {
         HomeRowKind::ContinueWatching => ui_text(ids::HOME_ROW_CONTINUE_WATCHING),
         HomeRowKind::NextUp => ui_text(ids::HOME_ROW_NEXT_UP),
-        HomeRowKind::Latest => ui_text(ids::HOME_ROW_LATEST),
+        HomeRowKind::LatestMovies => "Movies",
+        HomeRowKind::LatestShows => "Shows",
     }
 }
 
@@ -710,7 +711,7 @@ fn empty_message_for(kind: HomeRowKind) -> &'static str {
     match kind {
         HomeRowKind::ContinueWatching => ui_text(ids::HOME_EMPTY_CONTINUE),
         HomeRowKind::NextUp => ui_text(ids::HOME_EMPTY_NEXT_UP),
-        HomeRowKind::Latest => ui_text(ids::HOME_EMPTY_LATEST),
+        HomeRowKind::LatestMovies | HomeRowKind::LatestShows => ui_text(ids::HOME_EMPTY_LATEST),
     }
 }
 
@@ -951,7 +952,12 @@ pub(super) fn show(
                     ));
                 }
                 HomeSection::Latest if sections.latest => {
-                    candidates.extend(state.rows[row_index(HomeRowKind::Latest)].cards.iter());
+                    candidates.extend(
+                        state.rows[row_index(HomeRowKind::LatestMovies)]
+                            .cards
+                            .iter(),
+                    );
+                    candidates.extend(state.rows[row_index(HomeRowKind::LatestShows)].cards.iter());
                 }
                 _ => {}
             }
@@ -990,15 +996,11 @@ pub(super) fn show(
         .filter(|tile| tile.target == HomeViewTarget::AllItems)
         .collect();
     let library_empty_message = state.my_media_empty_message();
-    let show_collections = state.collections_are_visible();
     let HomeState {
         rows,
         hero,
         libraries,
         libraries_status,
-        collections,
-        collections_status,
-        collections_poster,
         ..
     } = state;
 
@@ -1120,27 +1122,17 @@ pub(super) fn show(
 
                 let cards: Vec<RowCard> =
                     visible_cards.iter().map(|card| card_view(card)).collect();
+                let is_latest =
+                    matches!(kind, HomeRowKind::LatestMovies | HomeRowKind::LatestShows);
                 let options = RowOptions {
-                    card_width: if kind == HomeRowKind::Latest {
-                        190.0
-                    } else {
-                        216.0
-                    },
-                    image_aspect: if kind == HomeRowKind::Latest {
-                        1.5
-                    } else {
-                        2.0 / 3.0
-                    },
+                    card_width: if is_latest { 190.0 } else { 216.0 },
+                    image_aspect: if is_latest { 1.5 } else { 2.0 / 3.0 },
                     palette: colors,
                     ..RowOptions::default()
                 };
                 let response = row.poster.show(ui, title, &cards, &options);
-                if let Some(card) = response
-                    .menu_card
-                    .and_then(|index| visible_cards.get(index).copied())
-                {
-                    super::item_menu::attach(&response.focus_response, &card.media);
-                }
+                let overlay_handled =
+                    handle_row_card_actions(ui, &response, visible_cards.as_slice());
                 let focus_row = $focus_row;
                 for (index, card) in visible_cards.iter().enumerate() {
                     let focus_response = response.focus_response.clone();
@@ -1161,7 +1153,8 @@ pub(super) fn show(
                         visible_artwork.push((card.media.artwork_id.clone(), tag.to_owned()));
                     }
                 }
-                if let Some(index) = response.activated
+                if !overlay_handled
+                    && let Some(index) = response.activated
                     && let Some(card) = visible_cards.get(index)
                 {
                     action = action.or_else(|| Some(HomeAction::Select(card.media.id.clone())));
@@ -1325,12 +1318,9 @@ pub(super) fn show(
                             ..RowOptions::default()
                         },
                     );
-                    if let Some(card) = response
-                        .menu_card
-                        .and_then(|index| combined_cards.get(index))
-                    {
-                        super::item_menu::attach(&response.focus_response, &card.media);
-                    }
+                    let combined_refs: Vec<&HomeCard> = combined_cards.iter().collect();
+                    let overlay_handled =
+                        handle_row_card_actions(ui, &response, combined_refs.as_slice());
                     for (index, card) in combined_cards.iter().enumerate() {
                         let focus_response = response.focus_response.clone();
                         focus_entries.push(CardFocus {
@@ -1356,7 +1346,8 @@ pub(super) fn show(
                             visible_artwork.push((card.media.artwork_id.clone(), tag.to_owned()));
                         }
                     }
-                    if let Some(index) = response.activated
+                    if !overlay_handled
+                        && let Some(index) = response.activated
                         && let Some(card) = combined_cards.get(index)
                     {
                         action = action.or_else(|| Some(HomeAction::Select(card.media.id.clone())));
@@ -1410,99 +1401,6 @@ pub(super) fn show(
             }
         }};
     }
-    macro_rules! render_collections {
-        ($focus_row:expr) => {{
-            if show_collections && sections.collections {
-                ui.add_space(24.0);
-                if !collections.is_empty() {
-                    let cards: Vec<RowCard> = collections.iter().map(card_view).collect();
-                    let response = collections_poster.show(
-                        ui,
-                        ui_text(ids::HOME_HEADING_COLLECTIONS),
-                        &cards,
-                        &RowOptions {
-                            palette: colors,
-                            ..RowOptions::default()
-                        },
-                    );
-                    for (index, card) in collections.iter().enumerate() {
-                        let focus_response = response.focus_response.clone();
-                        focus_entries.push(CardFocus {
-                            row: $focus_row,
-                            id: FocusId::new(format!("home:collection:{}", card.media.id)),
-                            center_x: response.card_centers[index],
-                            focused: focus_response.has_focus() && response.focused == Some(index),
-                            response: focus_response,
-                            home_poster: Some((HomePosterGroup::Collections, index)),
-                            selection: HomeAction::OpenCollection {
-                                id: card.media.id.clone(),
-                                name: card.media.title.clone(),
-                            },
-                        });
-                    }
-                    for index in response.visible.clone() {
-                        if let Some(card) = collections.get(index)
-                            && let Some(tag) = card.media.primary_image_tag.as_deref()
-                        {
-                            visible_artwork.push((card.media.artwork_id.clone(), tag.to_owned()));
-                        }
-                    }
-                    if let Some(index) = response.activated
-                        && let Some(card) = collections.get(index)
-                    {
-                        action = action.or(Some(HomeAction::OpenCollection {
-                            id: card.media.id.clone(),
-                            name: card.media.title.clone(),
-                        }));
-                    }
-                }
-                match collections_status {
-                    RowStatus::Idle | RowStatus::Loading if collections.is_empty() => {
-                        ui.label(
-                            RichText::new(ui_text(ids::HOME_HEADING_COLLECTIONS))
-                                .size(22.0)
-                                .color(colors.text),
-                        );
-                        ui.horizontal(|ui| {
-                            ui.spinner();
-                            ui.label(
-                                RichText::new(ui_text(ids::HOME_STATUS_LOADING_COLLECTIONS))
-                                    .color(colors.muted),
-                            );
-                        });
-                    }
-                    RowStatus::Idle | RowStatus::Loading => {
-                        ui.horizontal(|ui| {
-                            ui.spinner();
-                            ui.label(
-                                RichText::new(ui_text(ids::HOME_STATUS_REFRESHING_COLLECTIONS))
-                                    .color(colors.muted),
-                            );
-                        });
-                    }
-                    RowStatus::Ready => {}
-                    RowStatus::Failed(message) => {
-                        if collections.is_empty() {
-                            ui.label(
-                                RichText::new(ui_text(ids::HOME_HEADING_COLLECTIONS))
-                                    .size(22.0)
-                                    .color(colors.text),
-                            );
-                        }
-                        failure_line(ui, ui_text(ids::HOME_HEADING_COLLECTIONS), message, colors);
-                        if ui
-                            .button(ui_text(ids::HOME_BUTTON_RETRY_COLLECTIONS))
-                            .clicked()
-                        {
-                            action = action
-                                .or(Some(HomeAction::RetryCatalog(HomeCatalogKind::Collections)));
-                        }
-                    }
-                }
-            }
-        }};
-    }
-
     let combined_row_slot = sections.combined_row_slot();
     for (section_index, section) in sections.order.iter().enumerate() {
         match section {
@@ -1520,13 +1418,48 @@ pub(super) fn show(
                 render_row!(HomeRowKind::ContinueWatching, section_index)
             }
             HomeSection::NextUp => render_row!(HomeRowKind::NextUp, section_index),
-            HomeSection::Latest => render_row!(HomeRowKind::Latest, section_index),
+            HomeSection::Latest => {
+                render_row!(HomeRowKind::LatestMovies, section_index);
+                render_row!(HomeRowKind::LatestShows, section_index);
+            }
             HomeSection::MyMedia => render_my_media!(section_index),
-            HomeSection::Collections => render_collections!(section_index),
+            HomeSection::Collections => {}
         }
     }
 
     action
+}
+
+fn handle_row_card_actions(
+    ui: &mut egui::Ui,
+    response: &super::row::RowResponse,
+    cards: &[&HomeCard],
+) -> bool {
+    if let Some(card) = response
+        .menu_card
+        .and_then(|index| cards.get(index).copied())
+    {
+        super::item_menu::attach(&response.focus_response, &card.media);
+    }
+    let row_focused = response.focus_response.has_focus();
+    let mut handled = false;
+    for &(index, poster_rect) in &response.visible_posters {
+        let Some(card) = cards.get(index).copied() else {
+            continue;
+        };
+        handled |= super::item_menu::card_rect_actions(
+            ui,
+            response
+                .focus_response
+                .id
+                .with(("card", card.media.id.as_str())),
+            poster_rect,
+            ui.rect_contains_pointer(poster_rect),
+            row_focused && response.focused == Some(index),
+            &card.media,
+        );
+    }
+    handled
 }
 
 fn failure_line(ui: &mut egui::Ui, title: &str, message: &str, colors: Palette) {
@@ -1546,4 +1479,57 @@ fn failure_line(ui: &mut egui::Ui, title: &str, message: &str, colors: Palette) 
             );
         });
     ui.add_space(6.0);
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn episode_card(id: &str, progress: Option<f32>) -> HomeCard {
+        let mut dto = BaseItemDto {
+            id: id.to_owned(),
+            name: format!("Episode {id}"),
+            item_type: Some("Episode".to_owned()),
+            series_id: None,
+            series_name: Some("Show".to_owned()),
+            parent_index_number: Some(1),
+            index_number: Some(2),
+            run_time_ticks: Some(1_000_000),
+            ..BaseItemDto::default()
+        };
+        if let Some(p) = progress {
+            dto.user_data = Some(jellyfin_api::UserItemDataDto {
+                played_percentage: Some(f64::from(p) * 100.0),
+                playback_position_ticks: Some((f64::from(p) * 1_000_000.0) as i64),
+                ..jellyfin_api::UserItemDataDto::default()
+            });
+        }
+        card_from_item(dto)
+    }
+
+    #[test]
+    fn next_up_excludes_in_progress_episodes() {
+        let cards = vec![
+            episode_card("in-progress", Some(0.45)),
+            episode_card("unstarted", None),
+            episode_card("zero-progress", Some(0.0)),
+        ];
+        let visible = visible_row_cards(HomeRowKind::NextUp, &cards, &BTreeSet::new());
+        let ids: Vec<&str> = visible.iter().map(|c| c.media.id.as_str()).collect();
+        assert_eq!(ids, vec!["unstarted", "zero-progress"]);
+
+        let combined = combined_home_cards(&[], &cards, false, true, &BTreeSet::new());
+        let combined_ids: Vec<&str> = combined.iter().map(|c| c.media.id.as_str()).collect();
+        assert_eq!(combined_ids, vec!["unstarted", "zero-progress"]);
+    }
+
+    #[test]
+    fn latest_is_split_into_movies_and_shows_and_collections_hidden_on_home() {
+        assert_eq!(title_for(HomeRowKind::LatestMovies), "Movies");
+        assert_eq!(title_for(HomeRowKind::LatestShows), "Shows");
+        let sections = HomeSections::default();
+        assert!(sections.shows_row(HomeRowKind::LatestMovies));
+        assert!(sections.shows_row(HomeRowKind::LatestShows));
+        assert!(!sections.shows_catalog(HomeCatalogKind::Collections));
+    }
 }

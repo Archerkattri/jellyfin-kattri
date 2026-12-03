@@ -103,6 +103,7 @@ impl JellyfinClient {
             &[
                 ("userId", session.user.id.clone()),
                 ("limit", clamp_limit(limit).to_string()),
+                ("enableResumable", "false".to_owned()),
             ],
         )
         .await
@@ -119,6 +120,19 @@ impl JellyfinClient {
         parent_id: Option<&str>,
         limit: u32,
     ) -> Result<Vec<BaseItemDto>, ApiError> {
+        self.latest_items_of_type(session, parent_id, None, limit)
+            .await
+    }
+
+    /// Fetch recently added items (`GET /Items/Latest`), optionally filtered by
+    /// `parent_id` and `include_item_types` (for example `"Movie"` or `"Series"`).
+    pub async fn latest_items_of_type(
+        &self,
+        session: &Session,
+        parent_id: Option<&str>,
+        include_item_types: Option<&str>,
+        limit: u32,
+    ) -> Result<Vec<BaseItemDto>, ApiError> {
         let mut query = vec![
             ("userId", session.user.id.clone()),
             ("limit", clamp_limit(limit).to_string()),
@@ -126,6 +140,9 @@ impl JellyfinClient {
         if let Some(parent_id) = parent_id {
             validate_id(parent_id)?;
             query.push(("parentId", parent_id.to_owned()));
+        }
+        if let Some(item_types) = include_item_types {
+            query.push(("includeItemTypes", item_types.to_owned()));
         }
         self.get_home(session, &["Items", "Latest"], &query).await
     }

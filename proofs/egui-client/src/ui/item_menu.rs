@@ -419,18 +419,37 @@ pub(crate) fn attach_dto(
 /// Return true when an overlay action should take precedence over opening the card.
 pub(crate) fn card_actions(ui: &mut egui::Ui, card: &egui::Response, item: &MediaItem) -> bool {
     attach(card, item);
+    card_rect_actions(
+        ui,
+        card.id,
+        card.rect,
+        card.contains_pointer(),
+        card.has_focus(),
+        item,
+    )
+}
+
+/// Renders the hover/focus `⋯` menu and `✓` mark-played overlay buttons inside `card_rect`.
+pub(crate) fn card_rect_actions(
+    ui: &mut egui::Ui,
+    card_id: egui::Id,
+    card_rect: egui::Rect,
+    card_hovered: bool,
+    card_has_focus: bool,
+    item: &MediaItem,
+) -> bool {
     let more_rect = egui::Rect::from_min_size(
-        card.rect.right_top() + egui::vec2(-33.0, 5.0),
+        card_rect.right_top() + egui::vec2(-33.0, 5.0),
         egui::vec2(28.0, 27.0),
     );
-    let more_id = card.id.with("more-actions");
-    let played_id = card.id.with("played-action");
+    let more_id = card_id.with("more-actions");
+    let played_id = card_id.with("played-action");
     let popup_id = more_id.with("popup");
-    let reveal = card.contains_pointer()
-        || card.has_focus()
+    let reveal = card_hovered
+        || card_has_focus
         || egui::Popup::is_id_open(ui.ctx(), popup_id)
         || ui.memory(|memory| memory.has_focus(more_id) || memory.has_focus(played_id));
-    if !reveal || !ui.is_rect_visible(card.rect) {
+    if !reveal || !ui.is_rect_visible(card_rect) {
         return false;
     }
     let colors = crate::theme::active_palette();

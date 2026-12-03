@@ -80,6 +80,8 @@ pub struct RowResponse {
     pub card_centers: Vec<f32>,
     /// Card whose context menu is open (set by a secondary click, kept while the menu shows).
     pub menu_card: Option<usize>,
+    /// Poster rectangles of cards painted this frame, paired with their card index.
+    pub visible_posters: Vec<(usize, Rect)>,
 }
 
 /// Persistent state for one row: focus index plus displayed and target scroll offsets.
@@ -142,6 +144,7 @@ impl PosterRow {
                 focus_response: response,
                 card_centers: Vec::new(),
                 menu_card: self.menu_card.filter(|index| *index < count),
+                visible_posters: Vec::new(),
             };
         }
 
@@ -192,6 +195,7 @@ impl PosterRow {
         let mut animating = (self.offset - self.target).abs() > 0.5;
 
         let visible = anim::visible_range(count, card_w, gap, viewport_w, self.offset);
+        let mut visible_posters = Vec::with_capacity(visible.len());
         let painter = ui.painter_at(paint_clip);
         let base_y = rect.top() + pad_y;
         let text_y = base_y + poster_h + pad_y + TEXT_GAP;
@@ -216,6 +220,7 @@ impl PosterRow {
                 Vec2::new(card_w, poster_h) * scale,
             );
             paint_poster(&painter, poster, card, t, palette);
+            visible_posters.push((index, poster));
 
             let text_left = Pos2::new(x, text_y);
             let title_galley = layout_text(
@@ -273,6 +278,7 @@ impl PosterRow {
             focus_response: response,
             card_centers,
             menu_card: self.menu_card.filter(|index| *index < count),
+            visible_posters,
         }
     }
 

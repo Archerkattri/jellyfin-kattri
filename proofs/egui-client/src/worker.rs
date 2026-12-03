@@ -58,16 +58,22 @@ const MAX_ADMIN_USER_PASSWORD_BYTES: usize = 4_096;
 /// libraries shows the first ones and reports the rest without a count.
 const MAX_COUNTED_LIBRARIES: usize = 32;
 
-/// The three home-screen rows, each loaded and retried independently.
+/// The home-screen rows, each loaded and retried independently.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum HomeRowKind {
     ContinueWatching,
     NextUp,
-    Latest,
+    LatestMovies,
+    LatestShows,
 }
 
 impl HomeRowKind {
-    pub const ALL: [Self; 3] = [Self::ContinueWatching, Self::NextUp, Self::Latest];
+    pub const ALL: [Self; 4] = [
+        Self::ContinueWatching,
+        Self::NextUp,
+        Self::LatestMovies,
+        Self::LatestShows,
+    ];
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -8835,7 +8841,16 @@ async fn load_home_row(
     let mut items = match row {
         HomeRowKind::ContinueWatching => client.resume_items(session, HOME_ROW_LIMIT).await?.items,
         HomeRowKind::NextUp => client.next_up(session, HOME_ROW_LIMIT).await?.items,
-        HomeRowKind::Latest => client.latest_items(session, None, HOME_ROW_LIMIT).await?,
+        HomeRowKind::LatestMovies => {
+            client
+                .latest_items_of_type(session, None, Some("Movie"), HOME_ROW_LIMIT)
+                .await?
+        }
+        HomeRowKind::LatestShows => {
+            client
+                .latest_items_of_type(session, None, Some("Series"), HOME_ROW_LIMIT)
+                .await?
+        }
     };
     items.truncate(HOME_ROW_LIMIT as usize);
     Ok(items)

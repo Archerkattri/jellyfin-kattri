@@ -584,7 +584,8 @@ fn home_row_read_key(row: HomeRowKind) -> usize {
     match row {
         HomeRowKind::ContinueWatching => 3,
         HomeRowKind::NextUp => 4,
-        HomeRowKind::Latest => 5,
+        HomeRowKind::LatestMovies => 5,
+        HomeRowKind::LatestShows => 6,
     }
 }
 

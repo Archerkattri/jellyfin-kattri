@@ -311,9 +311,6 @@ pub const HOME_STATUS_LOADING_LIBRARIES: &str = "home.status.loading_libraries";
 pub const HOME_STATUS_REFRESHING_LIBRARIES: &str = "home.status.refreshing_libraries";
 pub const HOME_BUTTON_RETRY_MY_MEDIA: &str = "home.button.retry_my_media";
 pub const HOME_HEADING_COLLECTIONS: &str = "home.heading.collections";
-pub const HOME_STATUS_LOADING_COLLECTIONS: &str = "home.status.loading_collections";
-pub const HOME_STATUS_REFRESHING_COLLECTIONS: &str = "home.status.refreshing_collections";
-pub const HOME_BUTTON_RETRY_COLLECTIONS: &str = "home.button.retry_collections";
 pub const HOME_STATUS_REFRESHING: &str = "home.status.refreshing";
 pub const SEARCH_CATEGORY_MOVIES: &str = "search.category.movies";
 pub const SEARCH_CATEGORY_SERIES: &str = "search.category.series";
@@ -1389,9 +1386,6 @@ pub const ALL: &[&str] = &[
     HOME_STATUS_REFRESHING_LIBRARIES,
     HOME_BUTTON_RETRY_MY_MEDIA,
     HOME_HEADING_COLLECTIONS,
-    HOME_STATUS_LOADING_COLLECTIONS,
-    HOME_STATUS_REFRESHING_COLLECTIONS,
-    HOME_BUTTON_RETRY_COLLECTIONS,
     HOME_STATUS_REFRESHING,
     SEARCH_CATEGORY_MOVIES,
     SEARCH_CATEGORY_SERIES,

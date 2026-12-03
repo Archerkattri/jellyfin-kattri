@@ -7768,9 +7768,6 @@ impl KattriApp {
                     self.navigate_to_parent(page, tile.id, tile.name, false);
                 }
             },
-            HomeAction::OpenCollection { id, name } => {
-                self.navigate_to_parent(Page::Home, id, name, true);
-            }
         }
     }
 
@@ -15814,23 +15811,8 @@ mod home_navigation_tests {
     }
 
     #[test]
-    fn collection_tiles_open_their_children_and_playlist_tiles_open_the_playlist_page() {
+    fn playlist_tiles_open_the_playlist_page() {
         let mut app = KattriApp::new(egui::Context::default());
-        app.apply_home_action(HomeAction::OpenCollection {
-            id: "box-set".into(),
-            name: "Collection".into(),
-        });
-        assert_eq!(app.navigation.page, Page::Home);
-        assert_eq!(
-            app.browse_context,
-            Some(BrowseContext {
-                parent_id: "box-set".into(),
-                title: "Collection".into(),
-                is_collection: true,
-            })
-        );
-
-        app.browse_context = None;
         app.navigation.view = AppView::Home;
         app.apply_home_action(HomeAction::OpenLibrary(MyMediaTile {
             id: "playlists-view".into(),

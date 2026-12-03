@@ -44,7 +44,7 @@ fn background_read_can_run_when_no_foreground_read_is_waiting() {
         .send(WorkerCommand::LoadHomeRow {
             request_id: 1,
             epoch: kattri_client_core::epoch::Epoch::NONE,
-            row: HomeRowKind::Latest,
+            row: HomeRowKind::LatestMovies,
         })
         .expect("queue background row");
     let queued = queue
@@ -161,7 +161,7 @@ fn disconnect_and_read_cancellation_invalidate_queued_reads_and_artwork() {
         .send(WorkerCommand::LoadHomeRow {
             request_id: 5,
             epoch: kattri_client_core::epoch::Epoch::NONE,
-            row: HomeRowKind::Latest,
+            row: HomeRowKind::LatestMovies,
         })
         .expect("queue background home read");
     queue
@@ -503,7 +503,7 @@ fn scheduler_caps_reads_at_three_and_keeps_control_and_queued_read_moving() {
         .send(WorkerCommand::LoadHomeRow {
             request_id: 14,
             epoch: kattri_client_core::epoch::Epoch::NONE,
-            row: HomeRowKind::Latest,
+            row: HomeRowKind::LatestMovies,
         })
         .expect("queue background read");
     queue.send(fetch(10, "slow-a")).expect("enqueue first read");
@@ -620,7 +620,7 @@ fn hiding_a_home_row_aborts_its_active_read_and_keeps_other_rows() {
         .send(WorkerCommand::LoadHomeRow {
             request_id: 10,
             epoch: kattri_client_core::epoch::Epoch::NONE,
-            row: HomeRowKind::Latest,
+            row: HomeRowKind::LatestMovies,
         })
         .expect("queue latest row");
     let paths = server.wait_entered(1);
@@ -652,7 +652,7 @@ fn hiding_a_home_row_aborts_its_active_read_and_keeps_other_rows() {
 
     let paths = server.wait_entered(3);
     assert!(!paths.iter().any(|path| path.contains("/Items/NextUp")));
-    queue.cancel_home_rows(&[HomeRowKind::Latest]);
+    queue.cancel_home_rows(&[HomeRowKind::LatestMovies]);
 
     let paths = server.wait_entered(4);
     assert!(
@@ -698,7 +698,7 @@ fn hiding_a_home_row_aborts_its_active_read_and_keeps_other_rows() {
         event,
         WorkerEvent::HomeRowLoaded {
             request_id: 10,
-            row: HomeRowKind::Latest,
+            row: HomeRowKind::LatestMovies,
             ..
         }
     )));

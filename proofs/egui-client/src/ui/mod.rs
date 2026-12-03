@@ -165,7 +165,6 @@ enum FocusActivation {
 
 #[derive(Clone, Copy)]
 pub(super) enum HomePosterGroup {
-    Collections,
     Row(HomeRowKind),
 }
 
