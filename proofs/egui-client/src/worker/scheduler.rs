@@ -16,7 +16,7 @@ pub(super) const ARTWORK_CAPACITY: usize = 24;
 pub(super) const EVENT_CAPACITY: usize = 32;
 const READ_CONCURRENCY: usize = 3;
 const ARTWORK_CONCURRENCY: usize = 4;
-const READ_KEYS: usize = 39;
+const READ_KEYS: usize = 40;
 const SHUTDOWN_GRACE: Duration = Duration::from_secs(2);
 
 /// Submission never waits for HTTP, queue space or event consumption.
