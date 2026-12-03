@@ -6075,6 +6075,7 @@ impl KattriApp {
         self.home_hero_colors.clear();
         self.home_hero_backdrop_requests.clear();
         self.home_hero_backdrop_attempted.clear();
+        self.episode_thumbnails.clear();
         self.pending_playback = None;
         self.submitted_search = None;
         self.search.clear(Duration::ZERO);
@@ -10807,6 +10808,13 @@ impl KattriApp {
             return;
         }
         let candidate_ids = self.home.hero_candidate_backdrop_ids();
+        if self.home_hero_backdrops.len() > 16 {
+            let keep: HashSet<&str> = candidate_ids.iter().map(String::as_str).collect();
+            self.home_hero_backdrops
+                .retain(|id, _| keep.contains(id.as_str()));
+            self.home_hero_colors
+                .retain(|id, _| keep.contains(id.as_str()));
+        }
         for candidate_id in candidate_ids {
             if self.home_hero_backdrops.contains_key(&candidate_id)
                 || self.home_hero_backdrop_attempted.contains(&candidate_id)
@@ -11630,6 +11638,7 @@ impl KattriApp {
         self.home_hero_colors.clear();
         self.home_hero_backdrop_requests.clear();
         self.home_hero_backdrop_attempted.clear();
+        self.episode_thumbnails.clear();
         self.server = None;
         self.user_name = None;
         self.current_user_id = None;

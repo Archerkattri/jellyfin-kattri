@@ -13,6 +13,7 @@ use crate::saved_profiles::ProfileAvatar;
 
 const MAX_AVATAR_FILE_BYTES: u64 = 4 * 1024 * 1024;
 const MAX_AVATAR_DIMENSION: u32 = 1024;
+const MAX_CACHED_AVATAR_TEXTURES: usize = 64;
 
 #[derive(Clone, Copy)]
 pub(crate) struct AvatarPreset {
@@ -129,7 +130,7 @@ impl AvatarTextureCache {
             return entry.clone();
         }
         let loaded = load_bounded_avatar_texture(ctx, trimmed);
-        self.textures.insert(trimmed.to_owned(), loaded.clone());
+        self.insert_bounded(trimmed.to_owned(), loaded.clone());
         loaded
     }
 
@@ -153,8 +154,15 @@ impl AvatarTextureCache {
         }
         *budget -= 1;
         let loaded = load_bounded_avatar_texture(ctx, trimmed);
-        self.textures.insert(trimmed.to_owned(), loaded.clone());
+        self.insert_bounded(trimmed.to_owned(), loaded.clone());
         loaded
+    }
+
+    fn insert_bounded(&mut self, key: String, value: Option<TextureHandle>) {
+        if self.textures.len() >= MAX_CACHED_AVATAR_TEXTURES && !self.textures.contains_key(&key) {
+            self.textures.clear();
+        }
+        self.textures.insert(key, value);
     }
 
     pub(crate) fn invalidate(&mut self, path: &str) {
