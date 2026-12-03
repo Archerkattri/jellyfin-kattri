@@ -200,6 +200,7 @@ pub(crate) fn paint_avatar(
         ProfileAvatar::CustomPath(_) => 0,
     };
     let preset = AVATAR_PRESETS[preset_idx];
+    let painter = painter.with_clip_rect(rect);
     painter.rect_filled(rect, radius, preset.bg_bottom);
     let top_rect = Rect::from_min_max(
         rect.left_top(),

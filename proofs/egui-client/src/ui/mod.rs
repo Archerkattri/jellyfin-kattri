@@ -241,7 +241,9 @@ pub fn draw(root: &mut egui::Ui, app: &mut KattriApp, window_width: f32) {
     }
 
     app.request_custom_backdrop();
-    let show_ambient = app.navigation.view == AppView::Home
+    let connected = matches!(app.connection, ConnectionStatus::Connected);
+    let show_ambient = !connected
+        || app.navigation.view == AppView::Home
         || (app.navigation.view == AppView::Library
             && matches!(app.navigation.page, Page::Movies | Page::Series));
     let bg_rect = root.content_rect();
@@ -251,7 +253,9 @@ pub fn draw(root: &mut egui::Ui, app: &mut KattriApp, window_width: f32) {
         if show_ambient {
             let backdrop = app.ambient_texture();
             app.ambient_backdrop.paint(root, bg_rect, backdrop, colors);
-            if app.navigation.view == AppView::Library && backdrop.is_some() {
+            if !connected {
+                bg_painter.rect_filled(bg_rect, 0.0, colors.background.gamma_multiply(0.78));
+            } else if app.navigation.view == AppView::Library && backdrop.is_some() {
                 bg_painter.rect_filled(bg_rect, 0.0, colors.background.gamma_multiply(0.68));
             }
         }
@@ -2609,6 +2613,9 @@ fn home_view(
     let auto_rotate = app.settings.settings().general.home_hero_auto_rotate;
     let interval_seconds = app.settings.settings().general.home_hero_rotation_seconds as f64;
     let now_seconds = ui.input(|i| i.time);
+    let hero_bar_color = hero_id
+        .as_ref()
+        .and_then(|id| app.home_hero_colors.get(id).copied());
     if let Some(action) = home::show(
         ui,
         &mut app.home,
@@ -2621,6 +2628,7 @@ fn home_view(
             auto_rotate,
             interval_seconds,
             reduce_motion,
+            bar_color: hero_bar_color,
         },
     ) {
         app.apply_home_action(action);

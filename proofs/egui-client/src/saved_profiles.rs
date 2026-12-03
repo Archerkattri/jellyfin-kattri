@@ -37,6 +37,10 @@ pub(crate) struct SavedUserProfile {
 struct StoredProfiles {
     #[serde(default)]
     profiles: Vec<SavedUserProfile>,
+    #[serde(default)]
+    auto_resume_server: Option<String>,
+    #[serde(default)]
+    auto_resume_user: Option<String>,
 }
 
 /// Default per-user config path for `user_profiles.json`.
@@ -52,24 +56,47 @@ fn normalize_server_url(url: &str) -> String {
 pub(crate) struct SavedProfiles {
     path: Option<PathBuf>,
     profiles: Vec<SavedUserProfile>,
+    auto_resume_server: Option<String>,
+    auto_resume_user: Option<String>,
 }
 
 impl SavedProfiles {
     pub(crate) fn open(path: Option<PathBuf>) -> Self {
-        let profiles = match path.as_deref() {
-            None => Vec::new(),
+        let stored = match path.as_deref() {
+            None => StoredProfiles::default(),
             Some(file) => match fs::read_to_string(file) {
-                Ok(text) => serde_json::from_str::<StoredProfiles>(&text)
-                    .map(|stored| stored.profiles)
-                    .unwrap_or_default(),
-                Err(error) if error.kind() == ErrorKind::NotFound => Vec::new(),
+                Ok(text) => serde_json::from_str::<StoredProfiles>(&text).unwrap_or_default(),
+                Err(error) if error.kind() == ErrorKind::NotFound => StoredProfiles::default(),
                 Err(error) => {
                     tracing::warn!(%error, "saved user profiles could not be read");
-                    Vec::new()
+                    StoredProfiles::default()
                 }
             },
         };
-        Self { path, profiles }
+        Self {
+            path,
+            profiles: stored.profiles,
+            auto_resume_server: stored.auto_resume_server,
+            auto_resume_user: stored.auto_resume_user,
+        }
+    }
+
+    pub(crate) fn auto_resume_for(&self, server_url: &str) -> Option<&str> {
+        let target = normalize_server_url(server_url);
+        let saved_server = self.auto_resume_server.as_deref()?;
+        if normalize_server_url(saved_server) == target {
+            self.auto_resume_user.as_deref().filter(|u| !u.is_empty())
+        } else {
+            None
+        }
+    }
+
+    pub(crate) fn clear_auto_resume(&mut self) {
+        if self.auto_resume_user.is_some() || self.auto_resume_server.is_some() {
+            self.auto_resume_server = None;
+            self.auto_resume_user = None;
+            self.save();
+        }
     }
 
     pub(crate) fn for_server(&self, server_url: &str) -> Vec<&SavedUserProfile> {
@@ -104,18 +131,20 @@ impl SavedProfiles {
             normalize_server_url(&entry.server_url) == target_url
                 && entry.username.eq_ignore_ascii_case(&user)
         }) {
-            existing.username = user;
+            existing.username = user.clone();
         } else {
             if self.profiles.len() >= MAX_SAVED_PROFILES {
                 self.profiles.remove(0);
             }
             let avatar = ProfileAvatar::Preset(default_preset_for_name(&user));
             self.profiles.push(SavedUserProfile {
-                server_url: url,
-                username: user,
+                server_url: url.clone(),
+                username: user.clone(),
                 avatar,
             });
         }
+        self.auto_resume_server = Some(url);
+        self.auto_resume_user = Some(user);
         self.save();
     }
 
@@ -170,6 +199,8 @@ impl SavedProfiles {
         }
         let stored = StoredProfiles {
             profiles: self.profiles.clone(),
+            auto_resume_server: self.auto_resume_server.clone(),
+            auto_resume_user: self.auto_resume_user.clone(),
         };
         match serde_json::to_string_pretty(&stored) {
             Ok(json) => {

@@ -897,6 +897,7 @@ pub(super) struct HeroRotation {
     pub auto_rotate: bool,
     pub interval_seconds: f64,
     pub reduce_motion: bool,
+    pub bar_color: Option<egui::Color32>,
 }
 
 pub(super) fn show(
@@ -911,6 +912,7 @@ pub(super) fn show(
         auto_rotate,
         interval_seconds,
         reduce_motion,
+        bar_color,
     }: HeroRotation,
 ) -> Option<HomeAction> {
     let mut action = None;
@@ -1043,11 +1045,13 @@ pub(super) fn show(
             slide_index: slide_index.min(slide_count.saturating_sub(1)),
             slide_count,
             rotation_progress: hero.rotation_progress(now_seconds, interval),
-            bar_tint: Some(egui::Color32::from_rgb(
-                card.media.artwork.shape[0],
-                card.media.artwork.shape[1],
-                card.media.artwork.shape[2],
-            )),
+            bar_tint: Some(bar_color.unwrap_or_else(|| {
+                egui::Color32::from_rgb(
+                    card.media.artwork.shape[0],
+                    card.media.artwork.shape[1],
+                    card.media.artwork.shape[2],
+                )
+            })),
             ..HeroOptions::default()
         };
         let response = hero.show(ui, &item, &options);

@@ -2408,6 +2408,7 @@ pub struct KattriApp {
     /// Sharp backdrop texture for the Home hero, keyed by the item it belongs to.
     pub(crate) home_hero_backdrop: Option<(String, egui::TextureHandle)>,
     pub(crate) home_hero_backdrops: HashMap<String, egui::TextureHandle>,
+    pub(crate) home_hero_colors: HashMap<String, egui::Color32>,
     home_hero_backdrop_requests: HashMap<u64, String>,
     home_hero_backdrop_attempted: HashSet<String>,
     last_selected_backdrop: Option<egui::TextureHandle>,
@@ -3126,6 +3127,7 @@ impl KattriApp {
             detail_backdrop_attempted: false,
             home_hero_backdrop: None,
             home_hero_backdrops: HashMap::new(),
+            home_hero_colors: HashMap::new(),
             home_hero_backdrop_requests: HashMap::new(),
             home_hero_backdrop_attempted: HashSet::new(),
             last_selected_backdrop: None,
@@ -5515,7 +5517,18 @@ impl KattriApp {
         self.server_url = server_url.clone();
         self.allow_insecure_remote_http = allow_insecure;
         self.remember_sign_in = true;
-        let saved = self.saved_sign_in_request(true);
+        let auto_user = self
+            .saved_profiles
+            .auto_resume_for(&server_url)
+            .map(str::to_owned);
+        let Some(username) = auto_user else {
+            // User explicitly signed out: check the saved server so the profile picker
+            // appears immediately without auto-signing back in.
+            self.check_current_server();
+            return;
+        };
+        self.username = username.clone();
+        let saved = self.saved_sign_in_request_for_user(&username, true);
         let request_id = self.begin_connection(ui_text(ids::CONNECT_CHECKING_SERVER));
         self.apply_connection_status(ConnectionStatus::Connecting {
             message: ui_text(ids::CONNECT_CHECKING_SERVER).into(),
@@ -10721,6 +10734,58 @@ impl KattriApp {
         );
     }
 
+    /// Sample a representative accent color from a decoded RGBA backdrop.
+    fn sample_backdrop_accent(width: u32, height: u32, rgba: &[u8]) -> Option<egui::Color32> {
+        let pixel_count = (width as usize).saturating_mul(height as usize);
+        if pixel_count == 0 || rgba.len() < pixel_count * 4 {
+            return None;
+        }
+        let step = (pixel_count / 256).max(1);
+        let mut sum_r = 0u64;
+        let mut sum_g = 0u64;
+        let mut sum_b = 0u64;
+        let mut count = 0u64;
+        let mut fallback_r = 0u64;
+        let mut fallback_g = 0u64;
+        let mut fallback_b = 0u64;
+        let mut fallback_count = 0u64;
+        for idx in (0..pixel_count).step_by(step) {
+            let base = idx * 4;
+            let r = rgba[base];
+            let g = rgba[base + 1];
+            let b = rgba[base + 2];
+            let max_c = r.max(g).max(b);
+            let min_c = r.min(g).min(b);
+            let sat = max_c.saturating_sub(min_c);
+            fallback_r += u64::from(r);
+            fallback_g += u64::from(g);
+            fallback_b += u64::from(b);
+            fallback_count += 1;
+            if max_c >= 45 && sat >= 28 {
+                let weight = u64::from(sat);
+                sum_r += u64::from(r) * weight;
+                sum_g += u64::from(g) * weight;
+                sum_b += u64::from(b) * weight;
+                count += weight;
+            }
+        }
+        if let (Some(r), Some(g), Some(b)) = (
+            sum_r.checked_div(count),
+            sum_g.checked_div(count),
+            sum_b.checked_div(count),
+        ) {
+            Some(egui::Color32::from_rgb(r as u8, g as u8, b as u8))
+        } else if let (Some(r), Some(g), Some(b)) = (
+            fallback_r.checked_div(fallback_count),
+            fallback_g.checked_div(fallback_count),
+            fallback_b.checked_div(fallback_count),
+        ) {
+            Some(egui::Color32::from_rgb(r as u8, g as u8, b as u8))
+        } else {
+            None
+        }
+    }
+
     /// Loads separate sharp hero and blurred ambient textures for the selected item.
     fn request_home_hero_backdrop(&mut self) {
         if self.navigation.view != AppView::Home {
@@ -11491,6 +11556,7 @@ impl KattriApp {
             self.playback_report_feedback = Some(error.to_string());
             return false;
         }
+        self.saved_profiles.clear_auto_resume();
         self.clear_connection();
         true
     }
@@ -13358,6 +13424,9 @@ impl KattriApp {
                     ) =>
                 {
                     self.home_hero_backdrop_requests.remove(&request_id);
+                    if let Some(color) = Self::sample_backdrop_accent(width, height, &rgba) {
+                        self.home_hero_colors.insert(item_id.clone(), color);
+                    }
                     let color_image = egui::ColorImage::from_rgba_unmultiplied(
                         [width as usize, height as usize],
                         &rgba,
