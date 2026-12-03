@@ -207,7 +207,7 @@ impl PosterRow {
                 0.0
             };
             let t = ctx.animate_value_with_time(
-                ui.scope_id().with(("poster_focus", card.id.as_str())),
+                response.id.with(("poster_focus", card.id.as_str())),
                 goal,
                 FOCUS_ANIM_SECS,
             );

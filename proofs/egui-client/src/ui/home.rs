@@ -1441,7 +1441,6 @@ fn handle_row_card_actions(
     {
         super::item_menu::attach(&response.focus_response, &card.media);
     }
-    let row_focused = response.focus_response.has_focus();
     let mut handled = false;
     for &(index, poster_rect) in &response.visible_posters {
         let Some(card) = cards.get(index).copied() else {
@@ -1455,7 +1454,7 @@ fn handle_row_card_actions(
                 .with(("card", card.media.id.as_str())),
             poster_rect,
             ui.rect_contains_pointer(poster_rect),
-            row_focused && response.focused == Some(index),
+            false,
             &card.media,
         );
     }
