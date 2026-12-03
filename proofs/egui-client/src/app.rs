@@ -3714,6 +3714,9 @@ impl KattriApp {
                 Some(cap) => cap >= source_bitrate,
             };
             if no_change {
+                if requested_cap.is_none() {
+                    self.persist_playback_bitrate_cap(None);
+                }
                 self.quality_change_feedback = Some(
                     "Already playing this source at direct quality; no quality change needed."
                         .into(),
