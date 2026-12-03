@@ -2384,14 +2384,21 @@ impl<'session> GlHost<'session> {
         }
         let now = Instant::now();
         match self.pending_video_target {
-            Some((pending, since)) if pending == size && now.duration_since(since) >= SETTLE => {
-                self.pending_video_target = None;
-                self.resize_video_target(size)
+            Some((pending, since)) if pending == size => {
+                let elapsed = now.duration_since(since);
+                if elapsed >= SETTLE {
+                    self.pending_video_target = None;
+                    self.resize_video_target(size)
+                } else {
+                    self.egui
+                        .request_repaint_after(SETTLE.saturating_sub(elapsed));
+                    Ok(())
+                }
             }
             _ => {
                 // Keep the previous frame on screen, stretched, until the size settles.
                 self.pending_video_target = Some((size, now));
-                self.egui.request_repaint_after(Duration::from_millis(40));
+                self.egui.request_repaint_after(SETTLE);
                 Ok(())
             }
         }
@@ -2941,16 +2948,39 @@ fn osd_controls(
             | PlayerControlAction::ResetSpeed => {}
         }
     }
-    if let Some(feedback) = osd.feedback {
-        let color = if feedback.is_error {
-            egui::Color32::LIGHT_RED
-        } else {
-            player_controls::OSD_MUTED
-        };
-        ui.colored_label(color, &feedback.message);
-    }
-    if let Some(feedback) = osd.quality_feedback {
-        ui.colored_label(player_controls::OSD_MUTED, feedback);
+    if osd.feedback.is_some() || osd.quality_feedback.is_some() {
+        egui::Area::new(egui::Id::unique("theater_feedback_toast"))
+            .order(egui::Order::Foreground)
+            .interactable(false)
+            .anchor(egui::Align2::CENTER_TOP, egui::vec2(0.0, 64.0))
+            .show(ui.ctx(), |ui| {
+                egui::Frame::new()
+                    .fill(egui::Color32::from_black_alpha(205))
+                    .stroke(egui::Stroke::new(1.0, egui::Color32::from_white_alpha(36)))
+                    .corner_radius(egui::CornerRadius::same(16))
+                    .inner_margin(egui::Margin::symmetric(14, 7))
+                    .show(ui, |ui| {
+                        if let Some(feedback) = osd.feedback {
+                            let color = if feedback.is_error {
+                                egui::Color32::LIGHT_RED
+                            } else {
+                                egui::Color32::WHITE
+                            };
+                            ui.label(
+                                egui::RichText::new(&feedback.message)
+                                    .size(13.0)
+                                    .color(color),
+                            );
+                        }
+                        if let Some(feedback) = osd.quality_feedback {
+                            ui.label(
+                                egui::RichText::new(feedback)
+                                    .size(13.0)
+                                    .color(egui::Color32::from_gray(225)),
+                            );
+                        }
+                    });
+            });
     }
 }
 
