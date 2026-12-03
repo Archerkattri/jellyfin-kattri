@@ -74,7 +74,7 @@ fn full_control_fifo_rejects_without_dropping_and_reserves_disconnect() {
         Err(WorkerSubmitError::Busy),
     );
     queue
-        .send(WorkerCommand::Disconnect)
+        .send(WorkerCommand::Disconnect { forget_saved: true })
         .expect("reserved disconnect slot");
 
     for id in 0..CONTROL_CAPACITY {
@@ -84,7 +84,7 @@ fn full_control_fifo_rejects_without_dropping_and_reserves_disconnect() {
     }
     assert!(matches!(
         queue.pop(Lane::Control).map(|entry| entry.command),
-        Some(WorkerCommand::Disconnect)
+        Some(WorkerCommand::Disconnect { forget_saved: true })
     ));
     assert!(queue.pop(Lane::Control).is_none());
 }
@@ -94,7 +94,7 @@ fn disconnect_barrier_reserve_is_bounded_and_pressure_is_reported() {
     let queue = CommandQueue::default();
     for index in 0..DISCONNECT_CAPACITY {
         queue
-            .send(WorkerCommand::Disconnect)
+            .send(WorkerCommand::Disconnect { forget_saved: true })
             .expect("reserved barrier");
         queue
             .send(WorkerCommand::SetPlayed {
@@ -105,7 +105,7 @@ fn disconnect_barrier_reserve_is_bounded_and_pressure_is_reported() {
             .expect("ordinary slot remains available");
     }
     assert!(matches!(
-        queue.send(WorkerCommand::Disconnect),
+        queue.send(WorkerCommand::Disconnect { forget_saved: true }),
         Err(WorkerSubmitError::Busy)
     ));
     assert_eq!(queue.state.lock().expect("queue lock").controls.len(), 64);
@@ -139,7 +139,7 @@ fn disconnect_and_read_cancellation_invalidate_queued_reads_and_artwork() {
         .expect("art ticket")
         .ticket;
     queue
-        .send(WorkerCommand::Disconnect)
+        .send(WorkerCommand::Disconnect { forget_saved: true })
         .expect("queue barrier");
 
     assert!(!queue.current(read_ticket));
@@ -829,7 +829,7 @@ fn disconnect_cancels_inflight_and_queued_controls_then_retains_work_after_barri
         })
         .expect("queue protected playback report");
     queue
-        .send(WorkerCommand::Disconnect)
+        .send(WorkerCommand::Disconnect { forget_saved: true })
         .expect("enqueue urgent disconnect barrier");
     queue
         .send(WorkerCommand::Connect {

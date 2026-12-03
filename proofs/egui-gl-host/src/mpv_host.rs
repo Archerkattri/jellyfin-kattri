@@ -1566,6 +1566,7 @@ impl<'session> MpvHost<'session> {
         self.status = format!("Loading stream {}", url.redacted());
         self.sync_controller.reset();
         self.policy.reset_item();
+        self.pending_retry_track = None;
         self.subtitle_track_id = None;
         self.subtitle_delay_seconds = None;
         Ok(())
@@ -1656,6 +1657,7 @@ impl<'session> MpvHost<'session> {
         self.status = "Loading the Jellyfin stream through the local relay".into();
         self.sync_controller.reset();
         self.policy.reset_item();
+        self.pending_retry_track = None;
         self.subtitle_track_id = None;
         self.subtitle_delay_seconds = None;
         Ok(())
@@ -1732,6 +1734,7 @@ impl<'session> MpvHost<'session> {
         self.status = "Loading the Jellyfin stream through the local relay".into();
         self.sync_controller.reset();
         self.policy.reset_item();
+        self.pending_retry_track = None;
         self.subtitle_track_id = None;
         self.subtitle_delay_seconds = None;
         Ok(())
@@ -1886,6 +1889,7 @@ impl<'session> MpvHost<'session> {
                     self.chapter_list_request = None;
                     self.controls_feedback = None;
                     self.track_inventory = None;
+                    self.pending_retry_track = None;
                     self.track_inventory_request = None;
                     self.track_inventory_attempts = 0;
                     self.track_feedback = None;
@@ -1942,6 +1946,7 @@ impl<'session> MpvHost<'session> {
                     self.controls_feedback = None;
                     self.reset_speed_after_end();
                     self.track_inventory = None;
+                    self.pending_retry_track = None;
                     self.track_inventory_request = None;
                     self.track_inventory_attempts = 0;
                     self.track_feedback = None;
@@ -2690,6 +2695,7 @@ impl<'session> MpvHost<'session> {
     fn reset_subtitle_state(&mut self) {
         self.sync_controller.reset();
         self.policy.reset_item();
+        self.pending_retry_track = None;
         self.subtitle_track_id = None;
         self.subtitle_delay_seconds = None;
     }
@@ -2872,7 +2878,7 @@ impl<'session> MpvHost<'session> {
                 self.reconcile_subtitle_selection(session);
                 self.apply_remembered_tracks(session);
                 if let Some((kind, selection)) = self.pending_retry_track.take() {
-                    self.select_track(kind, selection);
+                    self.select_track_inner(kind, selection, false);
                 }
             }
             Some(Err(TrackInventoryError::StaleSnapshot)) if self.track_inventory_attempts < 8 => {
@@ -2924,6 +2930,15 @@ impl<'session> MpvHost<'session> {
     }
 
     fn select_track(&mut self, kind: TrackMenuKind, selection: TrackSelection) {
+        self.select_track_inner(kind, selection, true);
+    }
+
+    fn select_track_inner(
+        &mut self,
+        kind: TrackMenuKind,
+        selection: TrackSelection,
+        allow_retry: bool,
+    ) {
         let Some(session) = self.session else {
             self.track_feedback = Some("libmpv is unavailable.".into());
             return;
@@ -2966,10 +2981,14 @@ impl<'session> MpvHost<'session> {
                     self.policy.pending_sid_restore = None;
                 }
             }
-            Err(TrackSelectionError::StaleInventory) => {
+            Err(TrackSelectionError::StaleInventory) if allow_retry => {
                 self.pending_retry_track = Some((kind, selection));
                 self.track_feedback = None;
                 self.request_track_inventory();
+            }
+            Err(TrackSelectionError::StaleInventory) => {
+                self.track_feedback =
+                    Some("The track list changed; please select the track again.".into());
             }
             Err(error) => {
                 self.track_feedback = Some(format!("Could not select the track: {error:?}"));

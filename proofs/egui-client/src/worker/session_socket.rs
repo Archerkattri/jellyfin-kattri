@@ -545,7 +545,13 @@ mod tests {
         };
         let (sender, _receiver) = mpsc::channel(4);
         let events = WorkerSink::for_test(sender);
-        execute_command(WorkerCommand::Disconnect, &mut state, &events, "device").await;
+        execute_command(
+            WorkerCommand::Disconnect { forget_saved: true },
+            &mut state,
+            &events,
+            "device",
+        )
+        .await;
         assert!(state.session_socket.is_none());
         assert!(stop.load(Ordering::Acquire));
     }

@@ -226,7 +226,7 @@ impl WorkerCommand {
                 result: Err(super::release_check::ReleaseCheckError::Network),
             }),
             // These are local idempotent barriers; disconnect also clears their secret.
-            Self::QuickConnectCancel { .. } | Self::Disconnect | Self::Shutdown => None,
+            Self::QuickConnectCancel { .. } | Self::Disconnect { .. } | Self::Shutdown => None,
             _ => None,
         }
     }
@@ -303,7 +303,7 @@ impl WorkerCommand {
             self,
             Self::Connect { .. }
                 | Self::ResumeSignIn { .. }
-                | Self::Disconnect
+                | Self::Disconnect { .. }
                 | Self::QuickConnectStart { .. }
                 | Self::QuickConnectAuthenticate { .. }
                 | Self::QuickConnectCancel { .. }
@@ -325,14 +325,12 @@ impl CommandQueue {
         let key = command.read_key();
         match lane {
             Lane::Control => {
-                if matches!(command, WorkerCommand::Disconnect) {
+                if matches!(command, WorkerCommand::Disconnect { .. }) {
                     // Idempotent consecutive barriers share one slot. Never evict a
                     // preceding mutation, authentication or playback command.
-                    if state
-                        .controls
-                        .back()
-                        .is_some_and(|entry| matches!(entry.command, WorkerCommand::Disconnect))
-                    {
+                    if state.controls.back().is_some_and(|entry| {
+                        matches!(entry.command, WorkerCommand::Disconnect { .. })
+                    }) {
                         return Ok(());
                     }
                     if state.controls.len() >= CONTROL_CAPACITY + DISCONNECT_CAPACITY {
@@ -342,7 +340,7 @@ impl CommandQueue {
                     || state
                         .controls
                         .iter()
-                        .filter(|entry| !matches!(entry.command, WorkerCommand::Disconnect))
+                        .filter(|entry| !matches!(entry.command, WorkerCommand::Disconnect { .. }))
                         .count()
                         >= CONTROL_CAPACITY
                 {
@@ -566,7 +564,7 @@ impl CommandQueue {
         let position = state
             .controls
             .iter()
-            .position(|entry| matches!(entry.command, WorkerCommand::Disconnect))?;
+            .position(|entry| matches!(entry.command, WorkerCommand::Disconnect { .. }))?;
         let cancelled = state.controls.drain(..position).collect();
         state.controls.pop_front();
         Some(cancelled)

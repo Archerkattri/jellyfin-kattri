@@ -57,6 +57,22 @@ impl AmbientBackdrop {
         }
         paint_scrim(&painter, rect, palette);
     }
+
+    /// Subtle dark cinematic ambient glow when no server backdrop image is cached yet.
+    pub fn paint_fallback_glow(ui: &egui::Ui, rect: Rect, palette: Palette) {
+        if rect.width() <= 0.0 || rect.height() <= 0.0 {
+            return;
+        }
+        let painter = ui.painter_at(rect);
+        let is_light = palette.background.r() > 128;
+        if is_light {
+            return;
+        }
+        let top_left = Color32::from_rgba_unmultiplied(64, 20, 42, 95);
+        let top_right = Color32::from_rgba_unmultiplied(18, 38, 66, 70);
+        let bottom = palette.background;
+        gradient_quad(&painter, rect, [top_left, top_right, bottom, bottom]);
+    }
 }
 
 fn transition_alpha(now: f64, changed_at: f64, reduced_motion: bool) -> f32 {

@@ -2421,6 +2421,9 @@ pub struct KattriApp {
     pub(crate) runtime_about: RuntimeAbout,
     pub(crate) custom_backdrop_texture: Option<egui::TextureHandle>,
     custom_backdrop_request: Option<(u64, std::path::PathBuf)>,
+    pub(crate) cached_ambient_backdrop: Option<egui::TextureHandle>,
+    cached_ambient_request: Option<u64>,
+    cached_ambient_attempted: bool,
     /// Set by `play_item`; consumed by `poll_auto_play` once the stream can start.
     pub(crate) auto_play: AutoPlayMachine,
     /// Owned person detail: selected person, items, artwork textures and request id.
@@ -3138,6 +3141,9 @@ impl KattriApp {
             runtime_about: RuntimeAbout::default(),
             custom_backdrop_texture: None,
             custom_backdrop_request: None,
+            cached_ambient_backdrop: None,
+            cached_ambient_request: None,
+            cached_ambient_attempted: false,
             auto_play: AutoPlayMachine::new(),
             person: PersonState::new(),
             playback_info: None,
@@ -6060,6 +6066,12 @@ impl KattriApp {
         self.attempted_artwork.clear();
         self.missing_artwork.clear();
         self.artwork_access_ticks.clear();
+        self.home_hero_backdrop = None;
+        self.home_hero_request = None;
+        self.home_hero_backdrops.clear();
+        self.home_hero_colors.clear();
+        self.home_hero_backdrop_requests.clear();
+        self.home_hero_backdrop_attempted.clear();
         self.pending_playback = None;
         self.submitted_search = None;
         self.search.clear(Duration::ZERO);
@@ -10889,7 +10901,31 @@ impl KattriApp {
         }
     }
 
+    pub(crate) fn request_cached_ambient_backdrop(&mut self) {
+        if self.cached_ambient_backdrop.is_some() || self.cached_ambient_attempted {
+            return;
+        }
+        self.cached_ambient_attempted = true;
+        let Some(path) = directories::ProjectDirs::from("org", "Jellyfin", "Kattri")
+            .map(|dirs| dirs.cache_dir().join("last_ambient.png"))
+        else {
+            return;
+        };
+        if !path.is_file() {
+            return;
+        }
+        let request_id = self.allocate_request_id();
+        if self
+            .worker
+            .as_ref()
+            .is_some_and(|worker| worker.load_custom_backdrop(request_id, path).is_ok())
+        {
+            self.cached_ambient_request = Some(request_id);
+        }
+    }
+
     pub(crate) fn request_custom_backdrop(&mut self) {
+        self.request_cached_ambient_backdrop();
         use kattri_settings::BackdropPreference;
         let general = &self.settings.settings().general;
         if general.backdrop != BackdropPreference::Custom {
@@ -10934,7 +10970,8 @@ impl KattriApp {
                 .home_ambient_backdrop
                 .as_ref()
                 .map(|(_, texture)| sized_texture(texture))
-                .or_else(|| self.home.hero_artwork()),
+                .or_else(|| self.home.hero_artwork())
+                .or_else(|| self.cached_ambient_backdrop.as_ref().map(sized_texture)),
         }
     }
 
@@ -11551,7 +11588,7 @@ impl KattriApp {
         self.quick_connect_authorizer_open = false;
         self.quick_connect_approval_code = Default::default();
         if let Some(worker) = self.worker.as_ref()
-            && let Err(error) = worker.disconnect()
+            && let Err(error) = worker.disconnect_keep_saved()
         {
             self.playback_report_feedback = Some(error.to_string());
             return false;
@@ -11584,6 +11621,12 @@ impl KattriApp {
         self.attempted_artwork.clear();
         self.missing_artwork.clear();
         self.artwork_access_ticks.clear();
+        self.home_hero_backdrop = None;
+        self.home_hero_request = None;
+        self.home_hero_backdrops.clear();
+        self.home_hero_colors.clear();
+        self.home_hero_backdrop_requests.clear();
+        self.home_hero_backdrop_attempted.clear();
         self.server = None;
         self.user_name = None;
         self.current_user_id = None;
@@ -13463,6 +13506,14 @@ impl KattriApp {
                         color_image,
                         egui::TextureOptions::LINEAR,
                     );
+                    self.cached_ambient_backdrop = Some(texture.clone());
+                    if let (Some(worker), Some(path)) = (
+                        self.worker.as_ref(),
+                        directories::ProjectDirs::from("org", "Jellyfin", "Kattri")
+                            .map(|dirs| dirs.cache_dir().join("last_ambient.png")),
+                    ) {
+                        let _ = worker.save_cached_ambient(path, width, height, rgba);
+                    }
                     self.home_ambient_backdrop = Some((item_id, texture));
                 }
                 WorkerEvent::BackdropArtworkUnavailable {
@@ -13516,6 +13567,28 @@ impl KattriApp {
                         == Some(item_id.as_str()) =>
                 {
                     self.request_detail_primary_artwork();
+                }
+                WorkerEvent::CustomBackdropLoaded {
+                    request_id,
+                    width,
+                    height,
+                    rgba,
+                } if self.cached_ambient_request == Some(request_id) => {
+                    self.cached_ambient_request = None;
+                    let image = egui::ColorImage::from_rgba_unmultiplied(
+                        [width as usize, height as usize],
+                        &rgba,
+                    );
+                    self.cached_ambient_backdrop = Some(ctx.load_texture(
+                        "kattri-cached-ambient-backdrop",
+                        image,
+                        egui::TextureOptions::LINEAR,
+                    ));
+                }
+                WorkerEvent::CustomBackdropFailed { request_id }
+                    if self.cached_ambient_request == Some(request_id) =>
+                {
+                    self.cached_ambient_request = None;
                 }
                 WorkerEvent::CustomBackdropLoaded {
                     request_id,

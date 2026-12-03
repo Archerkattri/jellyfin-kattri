@@ -133,6 +133,30 @@ impl AvatarTextureCache {
         loaded
     }
 
+    /// Loads at most one uncached texture per call budget, requesting a repaint if deferred.
+    pub(crate) fn get_or_load_budgeted(
+        &mut self,
+        ctx: &egui::Context,
+        path: &str,
+        budget: &mut usize,
+    ) -> Option<TextureHandle> {
+        let trimmed = path.trim();
+        if trimmed.is_empty() {
+            return None;
+        }
+        if let Some(entry) = self.textures.get(trimmed) {
+            return entry.clone();
+        }
+        if *budget == 0 {
+            ctx.request_repaint();
+            return None;
+        }
+        *budget -= 1;
+        let loaded = load_bounded_avatar_texture(ctx, trimmed);
+        self.textures.insert(trimmed.to_owned(), loaded.clone());
+        loaded
+    }
+
     pub(crate) fn invalidate(&mut self, path: &str) {
         self.textures.remove(path.trim());
     }
@@ -217,10 +241,14 @@ pub(crate) fn paint_avatar(
     let light = Color32::from_rgba_unmultiplied(245, 247, 252, 235);
     let eye_r = (w * 0.055).clamp(1.6, 5.0);
 
-    // Shoulders / bust
-    painter.circle_filled(
-        Pos2::new(c.x, rect.bottom() + h * 0.08),
-        w * 0.36,
+    // Shoulders / bust (inset rounded pill so it never clips rounded or circular avatar corners)
+    let bust_r = ((w * 0.11).clamp(2.0, 20.0)).round() as u8;
+    painter.rect_filled(
+        Rect::from_center_size(
+            Pos2::new(c.x, rect.bottom() - h * 0.14),
+            Vec2::new(w * 0.48, h * 0.22),
+        ),
+        CornerRadius::same(bust_r),
         Color32::from_rgba_unmultiplied(18, 20, 28, 175),
     );
     // Head

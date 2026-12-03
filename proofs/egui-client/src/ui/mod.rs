@@ -252,8 +252,11 @@ pub fn draw(root: &mut egui::Ui, app: &mut KattriApp, window_width: f32) {
         bg_painter.rect_filled(bg_rect, 0.0, colors.background);
         if show_ambient {
             let backdrop = app.ambient_texture();
+            if !connected && backdrop.is_none() {
+                crate::ui::ambient::AmbientBackdrop::paint_fallback_glow(root, bg_rect, colors);
+            }
             app.ambient_backdrop.paint(root, bg_rect, backdrop, colors);
-            if !connected {
+            if !connected && backdrop.is_some() {
                 bg_painter.rect_filled(bg_rect, 0.0, colors.background.gamma_multiply(0.78));
             } else if app.navigation.view == AppView::Library && backdrop.is_some() {
                 bg_painter.rect_filled(bg_rect, 0.0, colors.background.gamma_multiply(0.68));
@@ -1714,16 +1717,21 @@ fn avatar_picker_window(ctx: &egui::Context, app: &mut KattriApp, colors: Palett
                 );
             } else {
                 let pack_id = app.avatar_pack_selected.clone();
+                if !app.avatar_pack_paths.contains_key(&pack_id) {
+                    let cached = avatars::list_cached_pack_avatars(&pack_id);
+                    app.avatar_pack_paths.insert(pack_id.clone(), cached);
+                }
                 let paths = app
                     .avatar_pack_paths
                     .get(&pack_id)
                     .cloned()
-                    .unwrap_or_else(|| avatars::list_cached_pack_avatars(&pack_id));
+                    .unwrap_or_default();
                 if paths.is_empty() {
                     if ui.button("Download selected pack").clicked() {
                         app.request_character_avatar_pack(&pack_id);
                     }
                 } else {
+                    let mut decode_budget = 2usize;
                     egui::ScrollArea::vertical()
                         .max_height(180.0)
                         .show(ui, |ui| {
@@ -1736,7 +1744,11 @@ fn avatar_picker_window(ctx: &egui::Context, app: &mut KattriApp, colors: Palett
                                             crate::saved_profiles::ProfileAvatar::CustomPath(
                                                 path_str.clone(),
                                             );
-                                        let tex = app.avatar_cache.get_or_load(ui.ctx(), &path_str);
+                                        let tex = app.avatar_cache.get_or_load_budgeted(
+                                            ui.ctx(),
+                                            &path_str,
+                                            &mut decode_budget,
+                                        );
                                         let (rect, resp) = ui.allocate_exact_size(
                                             egui::vec2(64.0, 64.0),
                                             egui::Sense::click(),
@@ -2597,38 +2609,36 @@ fn home_view(
         details_panel(ui, app, colors, visible_artwork);
         return;
     }
-    let hero_id = app.home.hero_item_id();
-    let hero_backdrop = hero_id
-        .as_ref()
-        .and_then(|id| {
-            app.home_hero_backdrops.get(id).or_else(|| {
-                app.home_hero_backdrop
-                    .as_ref()
-                    .filter(|(shown, _)| shown == id)
-                    .map(|(_, texture)| texture)
-            })
-        })
-        .map(|texture| egui::load::SizedTexture::new(texture.id(), texture.size_vec2()));
     let reduce_motion = app.reduce_motion;
     let auto_rotate = app.settings.settings().general.home_hero_auto_rotate;
     let interval_seconds = app.settings.settings().general.home_hero_rotation_seconds as f64;
     let now_seconds = ui.input(|i| i.time);
-    let hero_bar_color = hero_id
-        .as_ref()
-        .and_then(|id| app.home_hero_colors.get(id).copied());
+    let resolve_hero_artwork = |backdrop_id: &str| {
+        let tex = app
+            .home_hero_backdrops
+            .get(backdrop_id)
+            .or_else(|| {
+                app.home_hero_backdrop
+                    .as_ref()
+                    .filter(|(shown, _)| shown == backdrop_id)
+                    .map(|(_, texture)| texture)
+            })
+            .map(|texture| egui::load::SizedTexture::new(texture.id(), texture.size_vec2()));
+        let color = app.home_hero_colors.get(backdrop_id).copied();
+        (tex, color)
+    };
     if let Some(action) = home::show(
         ui,
         &mut app.home,
         colors,
         entries,
         visible_artwork,
-        hero_backdrop,
+        resolve_hero_artwork,
         home::HeroRotation {
             now_seconds,
             auto_rotate,
             interval_seconds,
             reduce_motion,
-            bar_color: hero_bar_color,
         },
     ) {
         app.apply_home_action(action);

@@ -897,7 +897,6 @@ pub(super) struct HeroRotation {
     pub auto_rotate: bool,
     pub interval_seconds: f64,
     pub reduce_motion: bool,
-    pub bar_color: Option<egui::Color32>,
 }
 
 pub(super) fn show(
@@ -906,13 +905,12 @@ pub(super) fn show(
     colors: Palette,
     focus_entries: &mut Vec<CardFocus>,
     visible_artwork: &mut Vec<(String, String)>,
-    hero_backdrop: Option<SizedTexture>,
+    resolve_hero_artwork: impl Fn(&str) -> (Option<SizedTexture>, Option<egui::Color32>),
     HeroRotation {
         now_seconds,
         auto_rotate,
         interval_seconds,
         reduce_motion,
-        bar_color,
     }: HeroRotation,
 ) -> Option<HomeAction> {
     let mut action = None;
@@ -1030,6 +1028,7 @@ pub(super) fn show(
             } else {
                 (card.media.title.as_str(), None)
             };
+        let (hero_backdrop, bar_color) = resolve_hero_artwork(&card.media.backdrop_id);
         let item = HeroItem {
             id: &card.media.id,
             title: hero_title,

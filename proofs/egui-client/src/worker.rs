@@ -1765,6 +1765,12 @@ pub(crate) enum WorkerCommand {
         request_id: u64,
         path: PathBuf,
     },
+    SaveCachedAmbient {
+        path: PathBuf,
+        width: u32,
+        height: u32,
+        rgba: Vec<u8>,
+    },
     FetchCharacterAvatarPack {
         request_id: u64,
         pack: String,
@@ -1857,7 +1863,9 @@ pub(crate) enum WorkerCommand {
     QuickConnectCancel {
         request_id: u64,
     },
-    Disconnect,
+    Disconnect {
+        forget_saved: bool,
+    },
     ApplyUpdate {
         job: Box<ApplyJob>,
     },
@@ -2918,6 +2926,21 @@ impl ApiWorker {
             .send(WorkerCommand::LoadCustomBackdrop { request_id, path })
     }
 
+    pub fn save_cached_ambient(
+        &self,
+        path: PathBuf,
+        width: u32,
+        height: u32,
+        rgba: Vec<u8>,
+    ) -> Result<(), WorkerSubmitError> {
+        self.commands.send(WorkerCommand::SaveCachedAmbient {
+            path,
+            width,
+            height,
+            rgba,
+        })
+    }
+
     pub fn fetch_character_avatar_pack(
         &self,
         request_id: u64,
@@ -3045,7 +3068,14 @@ impl ApiWorker {
     }
 
     pub fn disconnect(&self) -> Result<(), WorkerSubmitError> {
-        self.commands.send(WorkerCommand::Disconnect)
+        self.commands
+            .send(WorkerCommand::Disconnect { forget_saved: true })
+    }
+
+    pub fn disconnect_keep_saved(&self) -> Result<(), WorkerSubmitError> {
+        self.commands.send(WorkerCommand::Disconnect {
+            forget_saved: false,
+        })
     }
 
     /// Queue a verified update for the file work. Runs on the worker, never the UI thread.
@@ -6244,6 +6274,27 @@ async fn execute_command(
                 };
                 send_event(events, ctx, event).await;
             }
+            WorkerCommand::SaveCachedAmbient {
+                path,
+                width,
+                height,
+                rgba,
+            } => {
+                let _ = tokio::task::spawn_blocking(move || {
+                    if let Some(parent) = path.parent() {
+                        let _ = std::fs::create_dir_all(parent);
+                    }
+                    if let Some(img) = image::RgbaImage::from_raw(width, height, rgba) {
+                        let tmp = path.with_extension("tmp");
+                        if img.save_with_format(&tmp, image::ImageFormat::Png).is_ok() {
+                            let _ = std::fs::rename(&tmp, &path);
+                        } else {
+                            let _ = std::fs::remove_file(&tmp);
+                        }
+                    }
+                })
+                .await;
+            }
             WorkerCommand::FetchCharacterAvatarPack { request_id, pack } => {
                 let event = match fetch_character_avatar_pack(&pack).await {
                     Ok(paths) => WorkerEvent::CharacterAvatarPackLoaded {
@@ -6633,8 +6684,10 @@ async fn execute_command(
                     }
                 }
             }
-            WorkerCommand::Disconnect => {
-                if let Some(saved) = saved_sign_in.take() {
+            WorkerCommand::Disconnect { forget_saved } => {
+                if let Some(saved) = saved_sign_in.take()
+                    && forget_saved
+                {
                     saved.forget();
                 }
                 session = None;
@@ -6909,9 +6962,22 @@ async fn execute_command(
                 };
                 let identity = flow.identity.clone();
                 let user = new_session.user.clone();
+                let scoped_saved = {
+                    let base = saved.scope.split("::").next().unwrap_or(saved.scope.as_str());
+                    let normalized = user.name.trim().to_ascii_lowercase();
+                    let scope = if normalized.is_empty() {
+                        saved.scope.clone()
+                    } else {
+                        format!("{base}::{normalized}")
+                    };
+                    SavedSignInRequest {
+                        scope,
+                        remember: saved.remember,
+                    }
+                };
                 saved_sign_in = saved_sign_in::apply_after_sign_in(
                     &events.saved_sign_in,
-                    &saved,
+                    &scoped_saved,
                     &flow.client,
                     identity.id.as_deref(),
                     new_session.token_for_credential_store().as_str(),
@@ -8387,15 +8453,27 @@ async fn fetch_character_avatar_pack(pack: &str) -> Result<Vec<PathBuf>, String>
             continue;
         }
         let target = dir.join(&safe_name);
-        if !target.exists()
+        let non_empty = tokio::fs::metadata(&target)
+            .await
+            .is_ok_and(|meta| meta.len() > 0);
+        if !non_empty
             && let Ok(resp) = client.get(dl_url).send().await
             && resp.status().is_success()
             && let Ok(bytes) = resp.bytes().await
+            && !bytes.is_empty()
             && bytes.len() <= 4 * 1024 * 1024
         {
-            let _ = tokio::fs::write(&target, &bytes).await;
+            let tmp = target.with_extension("tmp");
+            if tokio::fs::write(&tmp, &bytes).await.is_ok() {
+                let _ = tokio::fs::rename(&tmp, &target).await;
+            } else {
+                let _ = tokio::fs::remove_file(&tmp).await;
+            }
         }
-        if target.exists() {
+        if tokio::fs::metadata(&target)
+            .await
+            .is_ok_and(|meta| meta.len() > 0)
+        {
             paths.push(target);
         }
     }
