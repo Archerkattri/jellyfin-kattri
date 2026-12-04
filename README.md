@@ -10,8 +10,7 @@
   <a href="LICENSE"><img src="https://img.shields.io/badge/license-GPL--3.0--only-blue" alt="License: GPL-3.0-only"></a>
 </p>
 
-<p align="center"><strong>Your Jellyfin library, in a native desktop player.</strong></p>
-<p align="center">Browse with a mouse, keyboard, or gamepad. Watch at your desk or from the couch.</p>
+<p align="center"><strong>A native Rust desktop player for Jellyfin.</strong></p>
 <p align="center">
   <a href="https://github.com/Archerkattri/jellyfin-kattri/releases/latest"><strong>Download Kattri</strong></a>
   · <a href="assets/benchmark/kattri-vs-desktop.mp4">Watch the 4K showcase</a>
