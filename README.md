@@ -10,40 +10,32 @@
   <a href="LICENSE"><img src="https://img.shields.io/badge/license-GPL--3.0--only-blue" alt="License: GPL-3.0-only"></a>
 </p>
 
-<p align="center">A fast, native desktop client for Jellyfin. Built in Rust with egui and
-libmpv: no web view, no JavaScript UI, no server changes.</p>
+<p align="center"><strong>Your Jellyfin library, in a native desktop player.</strong></p>
+<p align="center">Browse with a mouse, keyboard, or gamepad. Watch at your desk or from the couch.</p>
+<p align="center">
+  <a href="https://github.com/Archerkattri/jellyfin-kattri/releases/latest"><strong>Download Kattri</strong></a>
+  · <a href="assets/benchmark/kattri-vs-desktop.mp4">Watch the 4K showcase</a>
+  · <a href="#install">Installation guide</a>
+</p>
+<p align="center">Windows · macOS · Linux · Works with your existing Jellyfin server</p>
 
-Kattri connects to your Jellyfin server like any other client and plays your library in a
-real desktop window, with a keyboard, a gamepad or a mouse.
+[![Watch Kattri and Jellyfin Desktop side by side](assets/benchmark/kattri-vs-desktop.gif)](assets/benchmark/kattri-vs-desktop.mp4)
 
-![Jellyfin Kattri home screen](assets/screenshots/home.jpg)
+## Make yourself at home
 
-## Why Kattri
+![Jellyfin Kattri home screen with featured artwork and library rows](assets/screenshots/home.jpg)
 
-- **Native all the way down.** The interface is rendered by egui on an OpenGL surface and
-  video is decoded by libmpv into the same window. No bundled browser, no second UI stack,
-  no web-app memory footprint.
-- **Your credentials stay yours.** libmpv never receives a token or your server URL. It
-  plays a session-scoped loopback relay URL bound to one origin. Remembered sign-ins live
-  in the operating-system credential store, not in a settings file.
-- **Negotiates playback.** Kattri evaluates DirectPlay, DirectStream and Transcode against
-  its device profile and the runtime libmpv inventory, with bounded source fallback when
-  playback fails.
-- **Made for a couch and a desk.** Hero artwork, poster rows and focus animation, driven by
-  keyboard, gamepad or mouse, with Standard, Large and 10-foot interface sizes.
+- **Pick up where you left off.** Browse Continue Watching, Next Up, and Latest on a home screen you can arrange yourself.
+- **Make the player yours.** Choose audio and subtitle tracks, adjust subtitle timing, or watch in picture-in-picture.
+- **Use the controls that suit you.** Switch between Standard, Large, and TV layouts, and navigate with a keyboard, mouse, or gamepad.
+- **Take your library offline.** Download titles and manage paused or resumed transfers, including external subtitles.
+
+Kattri uses Rust, egui, and libmpv. No embedded browser, and no changes needed on your Jellyfin server.
 
 ## Performance vs Jellyfin Desktop
 
 Windows x64 startup comparison of installed Jellyfin Desktop and Jellyfin Kattri 1.0.6.
 The table reports medians across the five measured launches per app (runs 2–6).
-
-![Kattri vs Jellyfin Desktop benchmark](assets/benchmark/kattri-vs-desktop.gif)
-
-[Watch the 4K version (MP4, 2.3 MB, 13.5 s)](assets/benchmark/kattri-vs-desktop.mp4)
-
-The clip is generated from code (Remotion): a single Jellyfin Kattri mark
-carries the whole sequence, moving from the opening to the corner of the comparison and back. The
-inline GIF is a 1080p loop; the linked file is 3840×2160.
 
 | Metric | Kattri 1.0.6 | Jellyfin Desktop |
 | --- | ---: | ---: |
@@ -51,6 +43,9 @@ inline GIF is a 1080p loop; the linked file is 3840×2160.
 | Launch to first window (range) | 62.6–80.5 ms | 1,772.3–4,474.8 ms |
 | Process-tree working set after 5 seconds (median) | 256.8 MiB | 433.0 MiB |
 | Process-tree private memory after 5 seconds (median) | 239.3 MiB | 358.6 MiB |
+
+<details>
+<summary>See individual startup runs</summary>
 
 | Run | Kattri 1.0.6: first window | Jellyfin Desktop: first window |
 | --- | ---: | ---: |
@@ -60,7 +55,9 @@ inline GIF is a 1080p loop; the linked file is 3840×2160.
 | 5 | 80.5 ms | 4,474.8 ms |
 | 6 | 78.4 ms | 1,772.3 ms |
 
-## Screenshots
+</details>
+
+## Explore the app
 
 | Movies and series | Item details |
 | --- | --- |
@@ -74,11 +71,7 @@ inline GIF is a 1080p loop; the linked file is 3840×2160.
 | --- | --- |
 | ![Series](assets/screenshots/series.jpg) | ![All items](assets/screenshots/items.jpg) |
 
-These are framebuffer captures from the running application against a real Jellyfin 12.4.0
-server on 2026-11-17, with the debug-only stream-only banner cropped out. No mock data is
-used.
-
-## Features
+## Full feature list
 
 | | |
 | --- | --- |
@@ -102,15 +95,15 @@ used.
 
 Download the installer for your platform from the
 [releases page](https://github.com/Archerkattri/jellyfin-kattri/releases). The current
-release is **v1.0.3**.
+release is **v1.0.6**.
 
 | Platform | Download | Notes |
 | --- | --- | --- |
-| Windows x64 | `JellyfinKattri-1.0.3-x64.msi`, `JellyfinKattri-1.0.3-x64-portable.zip` | libmpv is bundled |
-| Windows ARM64 | `JellyfinKattri-1.0.3-arm64.msi`, `JellyfinKattri-1.0.3-arm64-portable.zip` | libmpv is bundled |
-| Windows (universal) | `JellyfinKattri-1.0.3-universal.msi` | One installer carries x64 and ARM64 payloads |
-| macOS (universal) | `kattri-1.0.3-macos-universal.dmg`, `JellyfinKattri-1.0.3.pkg` | Universal arm64 + x86_64 app; ad-hoc signed, not notarized |
-| Linux x64 | `kattri_1.0.3-1_amd64.deb`, `kattri-1.0.3-1.x86_64.rpm`, `kattri-1.0.3-linux-x64.AppImage`, `kattri-1.0.3-linux-x64.flatpak`, `JellyfinKattri-1.0.3-linux.run` | The deb/rpm, AppImage, Flatpak and `.run` include libmpv; distro-native dependencies are declared by the deb/rpm |
+| Windows x64 | `JellyfinKattri-1.0.6-x64.msi`, `JellyfinKattri-1.0.6-x64-portable.zip` | libmpv is bundled |
+| Windows ARM64 | `JellyfinKattri-1.0.6-arm64.msi`, `JellyfinKattri-1.0.6-arm64-portable.zip` | libmpv is bundled |
+| Windows (universal) | `JellyfinKattri-1.0.6-universal.msi` | One installer carries x64 and ARM64 payloads |
+| macOS (universal) | `kattri-1.0.6-macos-universal.dmg`, `JellyfinKattri-1.0.6.pkg` | Universal arm64 + x86_64 app; ad-hoc signed, not notarized |
+| Linux x64 | `kattri_1.0.6-1_amd64.deb`, `kattri-1.0.6-1.x86_64.rpm`, `kattri-1.0.6-linux-x64.AppImage`, `kattri-1.0.6-linux-x64.flatpak`, `JellyfinKattri-1.0.6-linux.run` | The deb/rpm, AppImage, Flatpak and `.run` include libmpv; distro-native dependencies are declared by the deb/rpm |
 
 Linux ARM64 has CI build/test coverage but no published release package.
 
@@ -118,17 +111,17 @@ Verify downloaded files against checksum sidecars when they are published with t
 
 ```sh
 # Debian / Ubuntu
-sudo apt install ./kattri_1.0.3-1_amd64.deb
+sudo apt install ./kattri_1.0.6-1_amd64.deb
 
 # Fedora
-sudo dnf install ./kattri-1.0.3-1.x86_64.rpm
+sudo dnf install ./kattri-1.0.6-1.x86_64.rpm
 
 # AppImage, no install needed
-chmod +x kattri-1.0.3-linux-x64.AppImage
-./kattri-1.0.3-linux-x64.AppImage
+chmod +x kattri-1.0.6-linux-x64.AppImage
+./kattri-1.0.6-linux-x64.AppImage
 
 # Flatpak
-flatpak install --user --bundle kattri-1.0.3-linux-x64.flatpak
+flatpak install --user --bundle kattri-1.0.6-linux-x64.flatpak
 ```
 
 Windows SmartScreen and macOS Gatekeeper will warn because the packages are not
@@ -187,7 +180,7 @@ Every action can be rebound in Settings → Input. A gamepad can drive menus and
 
 ## Status and limitations
 
-Kattri 1.0.3 is the current release. The checked-in workflows target Windows x64/ARM64, macOS and Linux x64/ARM64. On this Windows
+Kattri 1.0.6 is the current release. The checked-in workflows target Windows x64/ARM64, macOS and Linux x64/ARM64. On this Windows
 x64 host, the December 1 local workspace gate recorded 3,246 tests passed, none failed, and 32
 ignored. It uses local fixtures and in-process test doubles, with no server required. This result
 covers the then-current development checkout, not a fresh CI pass on every target.
