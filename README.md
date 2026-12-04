@@ -60,10 +60,6 @@ inline GIF is a 1080p loop; the linked file is 3840×2160.
 | 5 | 80.5 ms | 4,474.8 ms |
 | 6 | 78.4 ms | 1,772.3 ms |
 
-These runs measure first-window startup and process-tree memory, not library readiness, playback,
-or GPU decoding. Jellyfin Desktop logged rendering warnings during the benchmark. The clip above
-illustrates an earlier, separate playback comparison.
-
 ## Screenshots
 
 | Movies and series | Item details |
