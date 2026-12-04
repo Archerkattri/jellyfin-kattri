@@ -34,9 +34,8 @@ real desktop window, with a keyboard, a gamepad or a mouse.
 
 ## Performance vs Jellyfin Desktop
 
-A native client should feel lighter than a web-stack one. These figures come from driving Kattri
-and the official Jellyfin Desktop against the **same Jellyfin server and the same episode** on
-Windows x64.
+Windows x64 startup comparison of installed Jellyfin Desktop and Jellyfin Kattri 1.0.6.
+The table reports medians across the five measured launches per app (runs 2–6).
 
 ![Kattri vs Jellyfin Desktop benchmark](assets/benchmark/kattri-vs-desktop.gif)
 
@@ -46,16 +45,24 @@ The clip is generated from code (Remotion with Three.js and GSAP): a single Jell
 carries the whole sequence, moving from the opening to the corner of the comparison and back. The
 inline GIF is a 1080p loop; the linked file is 3840×2160.
 
-| Metric | Kattri | Jellyfin Desktop |
-| --- | --- | --- |
-| Time to ready (launch → signed in & browsing) | ~0.7 s | ~6.2 s |
-| Memory while playing (working set) | ~0.40 GB | ~0.93 GB |
-| Processes | 1 | 2 |
+| Metric | Kattri 1.0.6 | Jellyfin Desktop |
+| --- | ---: | ---: |
+| Launch to first window (median) | 76.9 ms | 2,865 ms |
+| Launch to first window (range) | 62.6–80.5 ms | 1,772.3–4,474.8 ms |
+| Process-tree working set after 5 seconds (median) | 256.8 MiB | 433.0 MiB |
+| Process-tree private memory after 5 seconds (median) | 239.3 MiB | 358.6 MiB |
 
-Measured with a server-driven harness (launch → session visible → remote PlayNow), medians over
-repeated runs. Time-to-ready and memory are consistent wins; time from a play command to first
-frame is comparable between the two and is not claimed as a win. Numbers vary with server and
-network conditions; treat them as representative, not a guarantee.
+| Run | Kattri 1.0.6: first window | Jellyfin Desktop: first window |
+| --- | ---: | ---: |
+| 2 | 76.9 ms | 2,865 ms |
+| 3 | 62.6 ms | 2,294.1 ms |
+| 4 | 62.8 ms | 3,396.5 ms |
+| 5 | 80.5 ms | 4,474.8 ms |
+| 6 | 78.4 ms | 1,772.3 ms |
+
+These runs measure first-window startup and process-tree memory, not library readiness, playback,
+or GPU decoding. Jellyfin Desktop logged rendering warnings during the benchmark. The clip above
+illustrates an earlier, separate playback comparison.
 
 ## Screenshots
 
