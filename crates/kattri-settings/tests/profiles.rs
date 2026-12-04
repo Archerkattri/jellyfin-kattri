@@ -31,7 +31,11 @@ fn first_run_creates_default_profile_index_and_settings() {
     let profiles = root.path().join("profiles");
     assert_eq!(
         names_on_disk(&profiles),
-        vec!["default".to_owned(), "index.toml".to_owned()]
+        vec![
+            "default".to_owned(),
+            "index.lock".to_owned(),
+            "index.toml".to_owned()
+        ]
     );
     assert!(profiles.join("default").join("settings.toml").is_file());
 }
@@ -46,6 +50,41 @@ fn create_adds_profile_with_default_settings() {
     assert_eq!(settings, Settings::default());
     assert!(clamped.is_empty());
     assert!(store.settings_path("kids").unwrap().is_file());
+}
+
+#[test]
+fn stale_handles_merge_profile_changes_under_the_index_lock() {
+    let root = tempfile::tempdir().unwrap();
+    let mut first = open_in(root.path());
+    let mut second = open_in(root.path());
+    first.create("kids").unwrap();
+    second.create("work").unwrap();
+
+    assert_eq!(open_in(root.path()).names(), ["default", "kids", "work"]);
+
+    second.rename("kids", "family").unwrap();
+    assert!(matches!(
+        first.save_settings("kids", &Settings::default()),
+        Err(ProfileError::NotFound { .. })
+    ));
+    assert!(!first.profiles_dir().join("kids").exists());
+}
+
+#[test]
+fn reopen_recovers_a_rename_interrupted_before_index_commit() {
+    let root = tempfile::tempdir().unwrap();
+    let mut store = open_in(root.path());
+    store.create("kids").unwrap();
+    let folder = store.profiles_dir();
+    let journal = folder.join("rename.pending.toml");
+    fs::write(&journal, "old = \"kids\"\nnew = \"work\"\n").unwrap();
+    fs::rename(folder.join("kids"), folder.join("work")).unwrap();
+
+    let reopened = open_in(root.path());
+    assert_eq!(reopened.names(), ["default", "kids"]);
+    assert!(reopened.settings_path("kids").unwrap().is_file());
+    assert!(!folder.join("work").exists());
+    assert!(!journal.exists());
 }
 
 #[test]
@@ -139,7 +178,11 @@ fn create_refuses_invalid_name_and_writes_nothing() {
     assert_eq!(store.names(), ["default"]);
     assert_eq!(
         names_on_disk(&root.path().join("profiles")),
-        vec!["default".to_owned(), "index.toml".to_owned()]
+        vec![
+            "default".to_owned(),
+            "index.lock".to_owned(),
+            "index.toml".to_owned(),
+        ]
     );
 }
 

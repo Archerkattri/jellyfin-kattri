@@ -812,9 +812,7 @@ struct PendingMediaLoad<T> {
     command_id: u64,
     generation: Option<u64>,
     relay: Option<T>,
-    url: String,
     resume_seconds: Option<f64>,
-    resume_start_queued: bool,
     post_load_paused: Option<bool>,
     item: ItemPlaybackState,
     /// Reporting metadata for the file this load will start. It travels with the load so a
@@ -824,7 +822,6 @@ struct PendingMediaLoad<T> {
 
 struct MediaLoadState<T> {
     active: Option<T>,
-    active_url: Option<String>,
     pending: Option<PendingMediaLoad<T>>,
     active_entry_id: Option<i64>,
 }
@@ -873,6 +870,7 @@ pub(crate) struct RelayLoadOptions {
 
 pub(crate) enum PlaybackLifecycle {
     Loaded(u64),
+    CloseUnreportedLiveStream(String),
     End(PlaybackEnd),
     ReplacementLoadFailed { generation: Option<u64> },
 }
@@ -892,7 +890,6 @@ impl<T> Default for MediaLoadState<T> {
     fn default() -> Self {
         Self {
             active: None,
-            active_url: None,
             pending: None,
             active_entry_id: None,
         }
@@ -902,11 +899,10 @@ impl<T> Default for MediaLoadState<T> {
 impl<T> MediaLoadState<T> {
     fn started(&mut self, entry_id: Option<i64>) -> Option<PendingMediaLoad<T>> {
         let mut load = self.pending.take();
-        if let Some(load) = load.as_mut() {
-            self.active_url = Some(load.url.clone());
-            if let Some(relay) = load.relay.take() {
-                self.active = Some(relay);
-            }
+        if let Some(load) = load.as_mut()
+            && let Some(relay) = load.relay.take()
+        {
+            self.active = Some(relay);
         }
         self.active_entry_id = entry_id;
         load
@@ -920,16 +916,7 @@ impl<T> MediaLoadState<T> {
         }
         self.active_entry_id = None;
         self.active = None;
-        self.active_url = None;
         true
-    }
-
-    fn active_url(&self) -> Option<&str> {
-        self.active_url.as_deref()
-    }
-
-    fn has_active(&self) -> bool {
-        self.active.is_some()
     }
 
     fn reject_command(&mut self, command_id: u64) -> Option<PendingMediaLoad<T>> {
@@ -1004,7 +991,6 @@ pub(crate) struct MpvHost<'session> {
     report_started_at: Option<Instant>,
     report_nonzero_sent: bool,
     pending_resume_seconds: Option<f64>,
-    pending_resume_start_queued: bool,
     pending_post_load_paused: Option<bool>,
     pending_retry_track: Option<(TrackMenuKind, TrackSelection)>,
     resume_seek_command: Option<u64>,
@@ -1170,7 +1156,6 @@ impl<'session> MpvHost<'session> {
                 report_started_at: None,
                 report_nonzero_sent: false,
                 pending_resume_seconds: None,
-                pending_resume_start_queued: false,
                 pending_post_load_paused: None,
                 pending_retry_track: None,
                 resume_seek_command: None,
@@ -1279,7 +1264,6 @@ impl<'session> MpvHost<'session> {
                     report_started_at: None,
                     report_nonzero_sent: false,
                     pending_resume_seconds: None,
-                    pending_resume_start_queued: false,
                     pending_post_load_paused: None,
                     pending_retry_track: None,
                     resume_seek_command: None,
@@ -1356,7 +1340,6 @@ impl<'session> MpvHost<'session> {
             report_started_at: None,
             report_nonzero_sent: false,
             pending_resume_seconds: None,
-            pending_resume_start_queued: false,
             pending_post_load_paused: None,
             pending_retry_track: None,
             resume_seek_command: None,
@@ -1426,9 +1409,7 @@ impl<'session> MpvHost<'session> {
                             command_id: command.get(),
                             generation: None,
                             relay: None,
-                            url: path.clone(),
                             resume_seconds: None,
-                            resume_start_queued: false,
                             post_load_paused: None,
                             item: ItemPlaybackState::default(),
                             report_metadata: None,
@@ -1446,15 +1427,12 @@ impl<'session> MpvHost<'session> {
     }
 
     /// Queues every settings-driven write that mpv reads when a file opens: passthrough, subtitle
-    /// timing, sync mode, audio, video and subtitle layout, hwdec, and pre-load `start`. Both the
-    /// server stream and a typed stream address use it, so they start from the same saved settings.
-    /// Returns whether `start` was queued as a resume offset.
+    /// timing, sync mode, audio, video and subtitle layout, and hwdec.
     fn queue_load_settings(
         &mut self,
         session: &MpvSession,
         load: &ItemLoadSettings<'_>,
-        resume_seconds: Option<f64>,
-    ) -> Result<bool, &'static str> {
+    ) -> Result<(), &'static str> {
         self.display_match = load
             .video
             .refresh_rate_auto_switch
@@ -1500,32 +1478,8 @@ impl<'session> MpvHost<'session> {
             queue_validated(session, setting, options);
         }
         self.subtitle_style.seed(load.subtitles);
-        // mpv reads hwdec and start when the file opens, so both must be queued before loadfile.
         queue_hwdec(session, load.video.decode_mode);
-        let start_queued = match resume_seconds {
-            Some(secs) => match validate("start", OptionValue::Float(secs)) {
-                Ok(option) => match session.command(&["set", option.name, &option.value]) {
-                    Ok(_) => true,
-                    Err(error) => {
-                        tracing::warn!(setting = "start", %error, "start position was not queued");
-                        false
-                    }
-                },
-                Err(error) => {
-                    tracing::warn!(setting = "start", %error, "start position rejected by allowlist");
-                    false
-                }
-            },
-            None => {
-                if let Ok(option) = validate("start", OptionValue::Text("none"))
-                    && let Err(error) = session.command(&["set", option.name, &option.value])
-                {
-                    tracing::warn!(setting = "start", %error, "start reset was not queued");
-                }
-                false
-            }
-        };
-        Ok(start_queued)
+        Ok(())
     }
 
     /// Plays a typed stream address directly. It is not a Jellyfin item: no relay, no playback
@@ -1546,7 +1500,7 @@ impl<'session> MpvHost<'session> {
         let Some(session) = self.session else {
             return Err("libmpv is unavailable.");
         };
-        self.queue_load_settings(session, &load, None)?;
+        self.queue_load_settings(session, &load)?;
         let command = session
             .command(&["loadfile", url.as_str(), "replace"])
             .map_err(|_| "Could not queue the stream address in libmpv.")?;
@@ -1554,9 +1508,7 @@ impl<'session> MpvHost<'session> {
             command_id: command.get(),
             generation: None,
             relay: None,
-            url: url.as_str().to_owned(),
             resume_seconds: None,
-            resume_start_queued: false,
             post_load_paused: None,
             item: ItemPlaybackState::default(),
             report_metadata: None,
@@ -1564,97 +1516,6 @@ impl<'session> MpvHost<'session> {
         self.file_loading = true;
         self.first_frame_rendered = false;
         self.status = format!("Loading stream {}", url.redacted());
-        self.sync_controller.reset();
-        self.policy.reset_item();
-        self.pending_retry_track = None;
-        self.subtitle_track_id = None;
-        self.subtitle_delay_seconds = None;
-        Ok(())
-    }
-
-    pub(crate) fn can_reuse_active_relay(&self, url: &str) -> bool {
-        self.media_load.has_active()
-            && self.media_load.active_url() == Some(url)
-            && self.media_load.pending.is_none()
-    }
-
-    pub(crate) fn active_relay_url(&self) -> Option<&str> {
-        self.media_load.active_url()
-    }
-
-    pub(crate) fn reload_active_relay(
-        &mut self,
-        url: &str,
-        report_metadata: PlaybackReportMetadata,
-        resume_position_ticks: Option<i64>,
-        options: RelayLoadOptions,
-        load: ItemLoadSettings<'_>,
-    ) -> Result<(), RelayLoadError> {
-        if self.renderer.is_none() {
-            return Err(RelayLoadError::Failed(
-                "The libmpv video renderer is unavailable.",
-            ));
-        }
-        if self.media_load.pending.is_some() {
-            return Err(RelayLoadError::Busy);
-        }
-        if !self.can_reuse_active_relay(url) {
-            return Err(RelayLoadError::Failed(
-                "The active relay cannot be reused for this quality change.",
-            ));
-        }
-        let Some(session) = self.session else {
-            return Err(RelayLoadError::Failed("libmpv is unavailable."));
-        };
-        let resume_seconds = if report_metadata.live_stream_id.is_none() {
-            resume_position_seconds(resume_position_ticks)
-        } else {
-            None
-        };
-        let resume_start_queued = self
-            .queue_load_settings(session, &load, resume_seconds)
-            .map_err(RelayLoadError::Failed)?;
-        let (pause_before_load, pause_after_load) = replacement_pause_plan(options.preserve_paused);
-        if pause_before_load.is_some() {
-            session.set_paused(true).map_err(|_| {
-                RelayLoadError::Failed("Could not preserve the playback pause state.")
-            })?;
-            if pause_after_load.is_some() {
-                self.controls_feedback = Some(ControlsFeedback::info(
-                    "Updating stream quality; resuming playback…",
-                ));
-            }
-        }
-        let command = match session.command(&["loadfile", url, "replace"]) {
-            Ok(command) => command,
-            Err(_) => {
-                if pause_after_load.is_some() {
-                    let _ = session.set_paused(false);
-                }
-                return Err(RelayLoadError::Failed(
-                    "Could not queue the server stream in libmpv.",
-                ));
-            }
-        };
-        self.media_load.pending = Some(PendingMediaLoad {
-            command_id: command.get(),
-            generation: Some(options.generation),
-            relay: None,
-            url: url.to_owned(),
-            resume_seconds,
-            resume_start_queued,
-            post_load_paused: pause_after_load,
-            item: ItemPlaybackState {
-                segment_item_id: Some(report_metadata.item_id.clone()),
-                series_id: load.series_id,
-                language_memory: load.language_memory,
-                ..ItemPlaybackState::default()
-            },
-            report_metadata: Some(report_metadata),
-        });
-        self.file_loading = true;
-        self.first_frame_rendered = false;
-        self.status = "Loading the Jellyfin stream through the local relay".into();
         self.sync_controller.reset();
         self.policy.reset_item();
         self.pending_retry_track = None;
@@ -1688,8 +1549,7 @@ impl<'session> MpvHost<'session> {
         } else {
             None
         };
-        let resume_start_queued = self
-            .queue_load_settings(session, &load, resume_seconds)
+        self.queue_load_settings(session, &load)
             .map_err(RelayLoadError::Failed)?;
         let (pause_before_load, pause_after_load) = replacement_pause_plan(options.preserve_paused);
         if pause_before_load.is_some() {
@@ -1717,9 +1577,7 @@ impl<'session> MpvHost<'session> {
             command_id: command.get(),
             generation: Some(options.generation),
             relay: Some(relay),
-            url: url.as_str().to_owned(),
             resume_seconds,
-            resume_start_queued,
             post_load_paused: pause_after_load,
             item: ItemPlaybackState {
                 segment_item_id: Some(report_metadata.item_id.clone()),
@@ -1865,13 +1723,11 @@ impl<'session> MpvHost<'session> {
                     if let Some(load) = self.media_load.started(playlist_entry_id) {
                         self.active_generation = load.generation;
                         self.pending_resume_seconds = load.resume_seconds;
-                        self.pending_resume_start_queued = load.resume_start_queued;
                         self.pending_post_load_paused = load.post_load_paused;
                         self.item = load.item;
                         self.report_metadata = load.report_metadata;
                     } else {
                         self.active_generation = None;
-                        self.pending_resume_start_queued = false;
                         self.pending_post_load_paused = None;
                         self.report_metadata = None;
                     }
@@ -1938,7 +1794,6 @@ impl<'session> MpvHost<'session> {
                     self.playback_restart_seen = false;
                     self.stop_playback_report(playback_end_failed(reason));
                     self.pending_resume_seconds = None;
-                    self.pending_resume_start_queued = false;
                     self.resume_seek_command = None;
                     self.playback_seek_pending = false;
                     self.controls.clear();
@@ -1976,6 +1831,15 @@ impl<'session> MpvHost<'session> {
                         .and_then(|load| load.generation);
                     let old_stream_alive = self.media_load.active.is_some() && self.file_loaded;
                     let rejected = self.media_load.reject_command(event.request_id);
+                    if let Some(live_stream_id) = rejected
+                        .as_ref()
+                        .and_then(|load| load.report_metadata.as_ref())
+                        .and_then(|metadata| metadata.live_stream_id.clone())
+                    {
+                        self.playback_events.push_back(
+                            PlaybackLifecycle::CloseUnreportedLiveStream(live_stream_id),
+                        );
+                    }
                     if old_stream_alive {
                         if rejected.as_ref().and_then(|load| load.post_load_paused) == Some(false) {
                             let _ = session.set_paused(false);
@@ -3013,11 +2877,6 @@ impl<'session> MpvHost<'session> {
     }
 
     fn apply_resume_position(&mut self, session: &MpvSession) {
-        if self.pending_resume_start_queued {
-            self.pending_resume_start_queued = false;
-            self.pending_resume_seconds = None;
-            return;
-        }
         let Some(target_seconds) = self.pending_resume_seconds else {
             return;
         };
@@ -3151,6 +3010,15 @@ impl<'session> MpvHost<'session> {
     }
 
     fn stop_playback_report(&mut self, failed: bool) {
+        if self.report_started_at.is_none()
+            && let Some(live_stream_id) = self
+                .report_metadata
+                .as_mut()
+                .and_then(|metadata| metadata.live_stream_id.take())
+        {
+            self.playback_events
+                .push_back(PlaybackLifecycle::CloseUnreportedLiveStream(live_stream_id));
+        }
         if let (Some(session), Some(metadata)) =
             (self.report_session, self.report_metadata.as_ref())
         {
@@ -3204,10 +3072,25 @@ impl<'session> MpvHost<'session> {
         self.report_actions.feedback()
     }
 
+    pub(crate) fn take_unreported_live_stream(&mut self) -> Option<String> {
+        let position = self
+            .playback_events
+            .iter()
+            .position(|event| matches!(event, PlaybackLifecycle::CloseUnreportedLiveStream(_)))?;
+        match self.playback_events.remove(position)? {
+            PlaybackLifecycle::CloseUnreportedLiveStream(id) => Some(id),
+            _ => None,
+        }
+    }
+
     pub(crate) fn finish_playback_reporting(&mut self) {
         self.stop_playback_report(false);
-        if let Some(load) = self.media_load.pending.as_mut() {
-            load.report_metadata = None;
+        if let Some(load) = self.media_load.pending.as_mut()
+            && let Some(metadata) = load.report_metadata.take()
+            && let Some(id) = metadata.live_stream_id
+        {
+            self.playback_events
+                .push_back(PlaybackLifecycle::CloseUnreportedLiveStream(id));
         }
     }
 
@@ -4376,16 +4259,13 @@ mod tests {
     fn handoff_lifecycle_queue_preserves_end_before_loaded_across_frames() {
         for batched in [false, true] {
             let mut state = MediaLoadState {
-                active_url: None,
                 active: Some("old"),
                 active_entry_id: Some(11),
                 pending: Some(PendingMediaLoad {
                     command_id: 42,
                     generation: Some(10),
                     relay: Some("new"),
-                    url: "http://127.0.0.1/new".into(),
                     resume_seconds: None,
-                    resume_start_queued: false,
                     post_load_paused: None,
                     item: ItemPlaybackState::default(),
                     report_metadata: None,
@@ -4417,6 +4297,7 @@ mod tests {
                     PlaybackLifecycle::End(_) => "end",
                     PlaybackLifecycle::Loaded(_) => "loaded",
                     PlaybackLifecycle::ReplacementLoadFailed { .. } => "replacement_failed",
+                    PlaybackLifecycle::CloseUnreportedLiveStream(_) => "close_live",
                 });
             }
             assert_eq!(delivered, ["end", "loaded"]);
@@ -4553,16 +4434,13 @@ mod tests {
     #[test]
     fn replacement_keeps_the_new_relay_until_its_matching_entry_ends() {
         let mut state = MediaLoadState {
-            active_url: None,
             active: Some("old relay"),
             active_entry_id: Some(11),
             pending: Some(PendingMediaLoad {
                 command_id: 42,
                 generation: Some(10),
                 relay: Some("new relay"),
-                url: "http://127.0.0.1/new".into(),
                 resume_seconds: Some(8.0),
-                resume_start_queued: false,
                 post_load_paused: None,
                 item: ItemPlaybackState::default(),
                 report_metadata: None,
@@ -4589,16 +4467,13 @@ mod tests {
     #[test]
     fn failed_load_clears_only_its_pending_relay() {
         let mut state = MediaLoadState {
-            active_url: None,
             active: Some("currently playing"),
             active_entry_id: Some(11),
             pending: Some(PendingMediaLoad {
                 command_id: 42,
                 generation: Some(10),
                 relay: Some("queued relay"),
-                url: "http://127.0.0.1/queued".into(),
                 resume_seconds: None,
-                resume_start_queued: false,
                 post_load_paused: None,
                 item: ItemPlaybackState::default(),
                 report_metadata: None,
@@ -4629,16 +4504,13 @@ mod tests {
             now_playing_queue: None,
         };
         let mut state = MediaLoadState::<()> {
-            active_url: None,
             active: None,
             active_entry_id: None,
             pending: Some(PendingMediaLoad {
                 command_id: 1,
                 generation: Some(7),
                 relay: None,
-                url: "http://127.0.0.1/new".into(),
                 resume_seconds: None,
-                resume_start_queued: false,
                 post_load_paused: None,
                 item: ItemPlaybackState::default(),
                 report_metadata: Some(metadata),
@@ -4661,16 +4533,13 @@ mod tests {
             ..Default::default()
         };
         let mut state = MediaLoadState::<()> {
-            active_url: None,
             active: None,
             active_entry_id: Some(11),
             pending: Some(PendingMediaLoad {
                 command_id: 42,
                 generation: Some(10),
                 relay: None,
-                url: "http://127.0.0.1/new".into(),
                 resume_seconds: None,
-                resume_start_queued: false,
                 post_load_paused: None,
                 item: ItemPlaybackState {
                     segment_item_id: Some("new".into()),

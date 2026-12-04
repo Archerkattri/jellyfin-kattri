@@ -183,7 +183,8 @@ impl SavedSignInStore {
     }
 }
 
-/// A token this worker saved for the live session. When the session ends the entry is deleted.
+/// Lookup handle for a saved credential associated with a live session.
+#[derive(Clone)]
 pub(crate) struct SavedEntry {
     store: SavedSignInStore,
     key: CredentialKey,
@@ -330,6 +331,24 @@ mod tests {
                 .expect("get")
                 .is_none()
         );
+    }
+
+    #[test]
+    fn clearing_session_obeys_saved_credential_policy() {
+        let (store, _) = memory();
+        let key = credential_key("default", "srv-1").unwrap();
+        let saved =
+            apply_after_sign_in(&store, &request(true), Some("srv-1"), "fixture-token").unwrap();
+        let mut state = super::super::WorkerState {
+            saved_sign_in: Some(saved),
+            ..Default::default()
+        };
+        state.clear_authentication(false);
+        assert!(store.load(&key).is_some());
+
+        state.saved_sign_in = Some(SavedEntry::new(store.clone(), key.clone()));
+        state.clear_authentication(true);
+        assert!(store.load(&key).is_none());
     }
 
     #[test]

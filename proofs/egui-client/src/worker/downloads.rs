@@ -151,13 +151,13 @@ fn after(manager: Option<&DownloadManager>, result: Result<(), &'static str>) ->
     }
 }
 
-pub(crate) fn start_event(
+pub(crate) fn start_job(
     manager: Option<&DownloadManager>,
     server_id: Option<&str>,
     base: &str,
     item_id: &str,
     auth: &SessionAuthorization,
-) -> WorkerEvent {
+) -> Result<Vec<DownloadRow>, &'static str> {
     let result = match (manager, server_id) {
         (None, _) => Err(NOT_OPEN_MESSAGE),
         (Some(_), None) => Err("This server did not report an ID, so downloads are unavailable."),
@@ -165,7 +165,7 @@ pub(crate) fn start_event(
             .start(server_id, base, item_id, auth)
             .map_err(|error| message_for(&error)),
     };
-    after(manager, result)
+    result.map(|()| manager.map(rows).unwrap_or_default())
 }
 
 pub(crate) fn resume_event(

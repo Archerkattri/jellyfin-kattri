@@ -46,7 +46,7 @@ fn malformed_toml_index_is_refused_and_not_overwritten() {
     assert!(matches!(err, ProfileError::CorruptIndex(_)), "{err:?}");
     assert_eq!(fs::read(index_path(root.path())).unwrap(), bytes);
     // No default profile is created next to a corrupt index.
-    assert_eq!(entries_on_disk(root.path()), ["index.toml"]);
+    assert_eq!(entries_on_disk(root.path()), ["index.lock", "index.toml"]);
 }
 
 #[test]
@@ -93,7 +93,7 @@ fn switch_is_on_disk_when_set_active_returns() {
     // The atomic write leaves no temporary file behind.
     assert_eq!(
         entries_on_disk(root.path()),
-        ["default", "index.toml", "kids"]
+        ["default", "index.lock", "index.toml", "kids"]
     );
 }
 

@@ -120,6 +120,8 @@ thread_local! {
     static CLIENT_TLS: RefCell<ClientTlsFiles> = RefCell::new(crate::worker::ClientTlsFiles::default());
 }
 
+pub(crate) const WORKER_FRAME_EVENT_BUDGET: usize = EVENT_CAPACITY;
+
 pub struct ApiWorker {
     commands: Arc<CommandQueue>,
     events: Mutex<mpsc::Receiver<WorkerEvent>>,
@@ -146,9 +148,7 @@ pub struct PreparedPlayback {
     subtitle_replacement: bool,
     /// A quality change negotiated a fresh relay; the host must not tear down report state.
     quality_replacement: bool,
-    /// Reuse the host's active relay/URL for a same-source DirectPlay replacement.
-    /// This avoids recreating a proven relay when only the quality label changed.
-    reuse_active_relay: bool,
+    quality_selection: Option<(usize, PlaybackInfoResponse)>,
     /// Series GUID for an episode, used by the per-series language memory (M2-10).
     series_id: Option<String>,
 }
@@ -171,8 +171,6 @@ pub struct QualityChange {
     /// Whether the active stream was burned-in subtitled, so the choice survives.
     pub burn_in_subtitles: bool,
     pub subtitle_stream_index: Option<i32>,
-    /// The proven active relay URL for same-source DirectPlay reuse.
-    pub active_relay_url: Option<String>,
 }
 
 impl std::fmt::Debug for QualityChange {
@@ -187,10 +185,6 @@ impl std::fmt::Debug for QualityChange {
             .field("start_time_ticks", &self.start_time_ticks)
             .field("burn_in_subtitles", &self.burn_in_subtitles)
             .field("subtitle_stream_index", &self.subtitle_stream_index)
-            .field(
-                "active_relay_url",
-                &self.active_relay_url.as_ref().map(|_| "[REDACTED]"),
-            )
             .finish()
     }
 }
@@ -255,7 +249,7 @@ impl PreparedPlayback {
             preserve_paused,
             subtitle_replacement: false,
             quality_replacement,
-            reuse_active_relay: false,
+            quality_selection: None,
             series_id: None,
         }
     }
@@ -293,12 +287,16 @@ impl PreparedPlayback {
         self.subtitle_replacement
     }
 
-    pub fn is_quality_replacement(&self) -> bool {
-        self.quality_replacement
+    pub(crate) fn take_quality_selection(
+        &mut self,
+    ) -> Option<(usize, PlayMethod, PlaybackInfoResponse)> {
+        self.quality_selection
+            .take()
+            .map(|(index, info)| (index, self.report_metadata.play_method, info))
     }
 
-    pub fn reuses_active_relay(&self) -> bool {
-        self.reuse_active_relay
+    pub fn is_quality_replacement(&self) -> bool {
+        self.quality_replacement
     }
 
     pub fn subtitle_stream_index(&self) -> Option<i32> {
@@ -334,10 +332,6 @@ impl PreparedPlayback {
             self.report_metadata,
             self.start_time_ticks,
         )
-    }
-
-    pub fn into_reuse_parts(self) -> (PlaybackReportMetadata, Option<i64>) {
-        (self.report_metadata, self.start_time_ticks)
     }
 }
 
@@ -453,6 +447,10 @@ const MAX_SHUFFLE_EPISODES: u32 = 200;
 const MAX_MENU_PLAYLISTS: u32 = 100;
 
 pub enum WorkerEvent {
+    SessionScoped {
+        epoch: Epoch,
+        event: Box<WorkerEvent>,
+    },
     UpdateFinished {
         outcome: UpdateOutcome,
     },
@@ -1152,6 +1150,13 @@ pub enum WorkerEvent {
         outcome: PollOutcome,
     },
     /// The download list after a command, or after a refresh. The rows hold no URLs or tokens.
+    DownloadStartFinished {
+        item_id: String,
+        result: Result<Vec<downloads::DownloadRow>, String>,
+    },
+    DownloadsOpenFailed {
+        message: String,
+    },
     DownloadsUpdated {
         rows: Vec<downloads::DownloadRow>,
     },
@@ -1929,6 +1934,7 @@ impl ApiWorker {
             ctx,
             decoders: Arc::new(Semaphore::new(2)),
             authentication_expired: Arc::new(AtomicBool::new(false)),
+            session_scope: None,
             remote_socket: true,
             server_clock: true,
             saved_sign_in: SavedSignInStore::os(),
@@ -3202,7 +3208,18 @@ impl ApiWorker {
     }
 
     pub fn try_recv(&self) -> Option<WorkerEvent> {
-        self.events.lock().ok()?.try_recv().ok()
+        let mut events = self.events.lock().ok()?;
+        for _ in 0..EVENT_CAPACITY {
+            match events.try_recv().ok()? {
+                WorkerEvent::SessionScoped { epoch, event } => {
+                    if self.commands.current_session(epoch) {
+                        return Some(*event);
+                    }
+                }
+                event => return Some(event),
+            }
+        }
+        None
     }
     /// Cancel obsolete read-only work after its UI loading/request IDs are reset.
     pub(crate) fn cancel_reads(&self) {
@@ -3433,6 +3450,7 @@ struct WorkerSink {
     ctx: egui::Context,
     decoders: Arc<Semaphore>,
     authentication_expired: Arc<AtomicBool>,
+    session_scope: Option<Epoch>,
     /// Whether a sign-in opens the remote-control socket (M4-13). Test sinks leave it off:
     /// the loopback fixtures in worker tests count every request they receive.
     remote_socket: bool,
@@ -3446,9 +3464,10 @@ struct WorkerSink {
 }
 
 impl WorkerSink {
-    fn for_request(&self) -> Self {
+    fn for_request(&self, epoch: Epoch) -> Self {
         Self {
             authentication_expired: Arc::new(AtomicBool::new(false)),
+            session_scope: Some(epoch),
             ..self.clone()
         }
     }
@@ -3464,6 +3483,7 @@ impl WorkerSink {
             ctx: egui::Context::default(),
             decoders: Arc::new(Semaphore::new(2)),
             authentication_expired: Arc::new(AtomicBool::new(false)),
+            session_scope: None,
             remote_socket: false,
             server_clock: false,
             saved_sign_in: SavedSignInStore::off(),
@@ -3479,17 +3499,17 @@ struct WorkerState {
     session: Option<Session>,
     server: Option<ServerIdentity>,
     playback_info_cache: Option<CachedPlaybackInfo>,
+    quality_info_cache: Option<CachedPlaybackInfo>,
     quick_connect: Option<QuickConnectSession>,
     /// Owned by the worker so that its disk and network calls stay off the UI thread.
-    downloads: Option<DownloadManager>,
+    downloads: Option<Arc<DownloadManager>>,
     /// Inbound remote-control socket for the signed-in session (M4-13). Dropping it stops
     /// the socket thread. Snapshots for read commands never hold one.
     session_socket: Option<session_socket::SessionSocketHandle>,
     /// Server clock sampler for SyncPlay (M4-11). It follows the session the way the socket
     /// does, and it reads the clock only while a group is joined.
     clock_sampler: Option<clock_sampler::ClockSamplerHandle>,
-    /// The "stay signed in" token saved for the live session. It is deleted when the session
-    /// ends by sign-out, expiry, or being replaced.
+    /// The saved credential entry used by the current session. Expiry and explicit forget remove it.
     saved_sign_in: Option<SavedEntry>,
     /// Shared HTTP client reused across playback relays so TLS/TCP pools stay warm.
     relay_http: Option<jellyfin_playback_relay::HttpClient>,
@@ -3505,15 +3525,17 @@ impl WorkerState {
         }
     }
 
-    fn clear_authentication(&mut self) {
-        // The session is over, so its saved token goes with it.
-        if let Some(saved) = self.saved_sign_in.take() {
+    fn clear_authentication(&mut self, forget_saved: bool) {
+        // Forget on expiry or explicit request. Profile switching can retain the saved token.
+        if let Some(saved) = self.saved_sign_in.take()
+            && forget_saved
+        {
             saved.forget();
         }
         // A running transfer keeps the bearer header it started with. It stops with the
         // session; the manager and its saved jobs are kept for the next sign-in.
         let downloads = self.downloads.take();
-        if let Some(manager) = downloads.as_ref() {
+        if let Some(manager) = downloads.as_deref() {
             downloads::pause_running(manager);
         }
         *self = Self::default();
@@ -3593,11 +3615,13 @@ async fn execute_command(
     events: &WorkerSink,
     device_id: &str,
 ) {
+    let session_boundary = command.is_boundary();
     let WorkerState {
         mut client,
         mut session,
         mut server,
         mut playback_info_cache,
+        mut quality_info_cache,
         mut quick_connect,
         mut downloads,
         mut session_socket,
@@ -3605,6 +3629,9 @@ async fn execute_command(
         mut saved_sign_in,
         mut relay_http,
     } = std::mem::take(state);
+    if session_boundary {
+        quality_info_cache = None;
+    }
     let ctx = &events.ctx;
     async {
         match command {
@@ -6433,7 +6460,7 @@ async fn execute_command(
                         None => prepare_playback(PlaybackPreparation {
                             client: Some(client),
                             session: Some(session),
-                            cached: playback_info_cache.as_ref(),
+                            cached: quality_info_cache.as_ref().filter(|cached| cached.request_id == negotiation_id).or(playback_info_cache.as_ref()),
                             negotiation_id,
                             item_id: &item_id,
                             source_index,
@@ -6487,7 +6514,7 @@ async fn execute_command(
                             TranscodedSubtitleReplacementPreparation {
                                 client,
                                 session,
-                                cached: playback_info_cache.as_ref(),
+                                cached: quality_info_cache.as_ref().filter(|cached| cached.request_id == negotiation_id).or(playback_info_cache.as_ref()),
                                 replacement: BurnInSubtitleReplacement {
                                     playback_generation,
                                     negotiation_id,
@@ -6556,14 +6583,13 @@ async fn execute_command(
                     start_time_ticks,
                     burn_in_subtitles,
                     subtitle_stream_index,
-                    active_relay_url,
                 } = change;
                 let result = match (client.as_ref(), session.as_ref()) {
                     (Some(client), Some(session)) => {
                         prepare_quality_replacement(QualityReplacementPreparation {
                             client,
                             session,
-                            cached: playback_info_cache.as_ref(),
+                            cached: quality_info_cache.as_ref().filter(|cached| cached.request_id == negotiation_id).or(playback_info_cache.as_ref()),
                             change: QualityChange {
                                 playback_generation,
                                 negotiation_id,
@@ -6573,7 +6599,6 @@ async fn execute_command(
                                 start_time_ticks,
                                 burn_in_subtitles,
                                 subtitle_stream_index,
-                                active_relay_url,
                             },
                             relay_http: &mut relay_http,
                         })
@@ -6582,7 +6607,12 @@ async fn execute_command(
                     _ => Err(ApiError::InvalidConfiguration),
                 };
                 match result {
-                    Ok(playback) => {
+                    Ok((playback, mut rebuilt)) => {
+                        if quality_info_cache.as_ref().is_some_and(|cached| cached.request_id == negotiation_id) {
+                            playback_info_cache = quality_info_cache.take();
+                        }
+                        rebuilt.request_id = request_id;
+                        quality_info_cache = Some(rebuilt);
                         send_event(
                             events,
                             ctx,
@@ -7565,17 +7595,17 @@ async fn execute_command(
                 let event = match downloads::open(&dir) {
                     Ok(manager) => {
                         let event = downloads::list_event(Some(&manager));
-                        downloads = Some(manager);
+                        downloads = Some(Arc::new(manager));
                         event
                     }
-                    Err(message) => downloads::failure_event(message),
+                    Err(message) => WorkerEvent::DownloadsOpenFailed { message: message.to_owned() },
                 };
                 send_event(events, ctx, event).await;
             }
             WorkerCommand::DownloadsList => {
-                let event = downloads::list_event(downloads.as_ref());
+                let event = downloads::list_event(downloads.as_deref());
                 send_event(events, ctx, event).await;
-                if let Some(event) = downloads::background_error_event(downloads.as_ref()) {
+                if let Some(event) = downloads::background_error_event(downloads.as_deref()) {
                     send_event(events, ctx, event).await;
                 }
             }
@@ -7584,20 +7614,20 @@ async fn execute_command(
                     (Some(client), Some(session)) => {
                         let auth = client.session_authorization(session);
                         let base_url = client.server_base_url();
-                        downloads::start_event(
-                            downloads.as_ref(),
+                        downloads::start_job(
+                            downloads.as_deref(),
                             session.server_id.as_deref(),
                             base_url,
                             &item_id,
                             &auth,
                         )
                     }
-                    _ => downloads::failure_event(downloads::SIGN_IN_MESSAGE),
+                    _ => Err(downloads::SIGN_IN_MESSAGE),
                 };
-                send_event(events, ctx, event).await;
+                send_event(events, ctx, WorkerEvent::DownloadStartFinished { item_id, result: event.map_err(str::to_owned) }).await;
             }
             WorkerCommand::DownloadPause { item_id } => {
-                let event = downloads::pause_event(downloads.as_ref(), &item_id);
+                let event = downloads::pause_event(downloads.as_deref(), &item_id);
                 send_event(events, ctx, event).await;
             }
             WorkerCommand::DownloadResume { item_id } => {
@@ -7606,7 +7636,7 @@ async fn execute_command(
                         let auth = client.session_authorization(session);
                         let base_url = client.server_base_url();
                         downloads::resume_event(
-                            downloads.as_ref(),
+                            downloads.as_deref(),
                             session.server_id.as_deref(),
                             base_url,
                             &item_id,
@@ -7640,6 +7670,7 @@ async fn execute_command(
     .await;
     // The socket belongs to a session. Any path that ends the session (sign-out, expiry,
     // failed sign-in) drops it here, and the drop stops its thread.
+    let quality_info_cache = quality_info_cache.filter(|_| session.is_some());
     let session_socket = session_socket.filter(|_| session.is_some());
     let clock_sampler = clock_sampler.filter(|_| session.is_some());
     *state = WorkerState {
@@ -7647,6 +7678,7 @@ async fn execute_command(
         session,
         server,
         playback_info_cache,
+        quality_info_cache,
         quick_connect,
         downloads,
         session_socket,
@@ -9128,7 +9160,7 @@ fn prepare_playback(preparation: PlaybackPreparation<'_>) -> Result<PreparedPlay
         preserve_paused: None,
         subtitle_replacement: false,
         quality_replacement: false,
-        reuse_active_relay: false,
+        quality_selection: None,
     })
 }
 
@@ -9247,7 +9279,7 @@ struct QualityReplacementPreparation<'a> {
 /// profile; selection refuses a too-high direct source when its bitrate is known.
 async fn prepare_quality_replacement(
     preparation: QualityReplacementPreparation<'_>,
-) -> Result<PreparedPlayback, ApiError> {
+) -> Result<(PreparedPlayback, CachedPlaybackInfo), ApiError> {
     let QualityReplacementPreparation {
         client,
         session,
@@ -9263,7 +9295,6 @@ async fn prepare_quality_replacement(
         start_time_ticks,
         burn_in_subtitles,
         subtitle_stream_index,
-        active_relay_url,
         playback_generation: _,
     } = change;
     let cached = cached.filter(|cached| {
@@ -9359,65 +9390,6 @@ async fn prepare_quality_replacement(
         request,
         response,
     };
-    let same_proven_direct_play = active_relay_url.as_deref().is_some_and(|_| {
-        let method_ok = matches!(method, PlayMethod::DirectPlay | PlayMethod::DirectStream);
-        let burn_ok = !burn_in_subtitles;
-        let source_ok = source_id
-            .as_deref()
-            .and_then(|wanted| {
-                rebuilt
-                    .response
-                    .media_sources
-                    .get(source_index)
-                    .and_then(|source| source.id.as_deref())
-                    .map(|id| id == wanted)
-            })
-            .unwrap_or(false);
-        method_ok && burn_ok && source_ok
-    });
-    if same_proven_direct_play {
-        let Some(active_relay_url) = active_relay_url else {
-            return Err(ApiError::InvalidResponse);
-        };
-        let media_source = rebuilt
-            .response
-            .media_sources
-            .get(source_index)
-            .ok_or(ApiError::InvalidResponse)?;
-        let burn_in = (!rebuilt.is_audio)
-            .then(|| burn_in_subtitle(burn_in_subtitles, method, subtitle_stream_index))
-            .flatten();
-        let url =
-            jellyfin_playback_relay::RelayPlaybackUrl::from_existing_loopback(active_relay_url)
-                .map_err(|_| ApiError::InvalidResponse)?;
-        let mut playback = PreparedPlayback {
-            url,
-            relay: None,
-            start_time_ticks,
-            report_metadata: PlaybackReportMetadata {
-                item_id: item_id.clone(),
-                media_source_id: media_source.id.clone(),
-                live_stream_id: media_source.live_stream_id.clone(),
-                live_tune_started_at: None,
-                audio_stream_index: None,
-                subtitle_stream_index: burn_in.and(subtitle_stream_index),
-                play_session_id: rebuilt.response.play_session_id.clone(),
-                play_method: method,
-                can_seek: None,
-                repeat_mode: None,
-                playback_order: None,
-                now_playing_queue: None,
-            },
-            series_id: None,
-            preserve_paused: None,
-            subtitle_replacement: false,
-            quality_replacement: true,
-            reuse_active_relay: true,
-        };
-        playback.set_resume_position_ticks(start_time_ticks);
-        return Ok(playback);
-    }
-
     let mut playback = prepare_playback(PlaybackPreparation {
         client: Some(client),
         session: Some(session),
@@ -9434,7 +9406,8 @@ async fn prepare_quality_replacement(
     .map_err(|_| ApiError::InvalidResponse)?;
     playback.set_resume_position_ticks(start_time_ticks);
     playback.quality_replacement = true;
-    Ok(playback)
+    playback.quality_selection = Some((source_index, rebuilt.response.clone()));
+    Ok((playback, rebuilt))
 }
 
 async fn tune_live_tv(
@@ -9666,6 +9639,31 @@ mod remote_action_tests {
     use kattri_client_core::remote::LocalAction;
 
     #[test]
+    fn buffered_event_from_replaced_session_is_discarded() {
+        use super::{ApiWorker, Epoch, session_scoped_event};
+
+        let (worker, sender) = ApiWorker::with_event_sender_for_test();
+        sender
+            .try_send(session_scoped_event(
+                Some(Epoch::NONE),
+                WorkerEvent::SessionSocketConnected,
+            ))
+            .unwrap();
+        worker.disconnect_keep_saved().unwrap();
+        sender
+            .try_send(session_scoped_event(
+                Some(Epoch::NONE.next()),
+                WorkerEvent::SessionSocketConnected,
+            ))
+            .unwrap();
+        assert!(matches!(
+            worker.try_recv(),
+            Some(WorkerEvent::SessionSocketConnected)
+        ));
+        assert!(worker.try_recv().is_none());
+    }
+
+    #[test]
     fn playstate_pause_maps_to_a_pause_event() {
         let message = r#"{"MessageType":"Playstate","Data":{"Command":"Pause"}}"#;
         assert!(matches!(
@@ -9700,11 +9698,29 @@ mod remote_action_tests {
     }
 }
 
+fn session_scoped_event(epoch: Option<Epoch>, event: WorkerEvent) -> WorkerEvent {
+    match epoch {
+        Some(epoch) => WorkerEvent::SessionScoped {
+            epoch,
+            event: Box::new(event),
+        },
+        None => event,
+    }
+}
+
 async fn send_event(events: &WorkerSink, ctx: &egui::Context, event: WorkerEvent) {
     if matches!(event, WorkerEvent::ReauthenticationRequired { .. }) {
         events.authentication_expired.store(true, Ordering::Release);
     }
     ctx.request_repaint();
+    let event = if matches!(
+        event,
+        WorkerEvent::ReauthenticationRequired { .. } | WorkerEvent::ServerClockSampled { .. }
+    ) {
+        session_scoped_event(events.session_scope, event)
+    } else {
+        event
+    };
     let _ = events.sender.send(event).await;
     ctx.request_repaint();
 }
@@ -10730,7 +10746,6 @@ mod live_tv_worker_tests {
                 start_time_ticks: None,
                 burn_in_subtitles: false,
                 subtitle_stream_index: None,
-                active_relay_url: Some("http://127.0.0.1:9/active".to_owned()),
             },
             relay_http: &mut relay_http,
         })
@@ -10748,7 +10763,7 @@ mod live_tv_worker_tests {
     }
 
     #[tokio::test]
-    async fn quality_replacement_reuses_same_proven_direct_play_relay() {
+    async fn quality_replacement_owns_a_fresh_direct_play_relay() {
         use super::{
             CachedPlaybackInfo, QualityChange, QualityReplacementPreparation,
             prepare_quality_replacement,
@@ -10802,24 +10817,21 @@ mod live_tv_worker_tests {
                 start_time_ticks: Some(123),
                 burn_in_subtitles: false,
                 subtitle_stream_index: None,
-                active_relay_url: Some("http://127.0.0.1:12345/active".to_owned()),
             },
             relay_http: &mut relay_http,
         })
         .await;
         let prepared = match result {
-            Ok(p) => p,
-            Err(e) => panic!("same proven direct play should reuse active relay: {e:?}"),
+            Ok((p, _)) => p,
+            Err(e) => panic!("same source should get an independently owned relay: {e:?}"),
         };
 
         assert!(prepared.is_quality_replacement(), "quality replacement");
+        let (_url, relay, metadata, resume_ticks) = prepared.into_parts();
         assert!(
-            prepared.reuses_active_relay(),
-            "should reuse active relay, url={}",
-            prepared.url()
+            relay.is_some(),
+            "replacement must own its relay before the old entry ends"
         );
-        assert_eq!(prepared.url(), "http://127.0.0.1:12345/active");
-        let (metadata, resume_ticks) = prepared.into_reuse_parts();
         assert_eq!(metadata.item_id, "item-1");
         assert_eq!(metadata.media_source_id.as_deref(), Some("source-1"));
         assert_eq!(resume_ticks, Some(123));

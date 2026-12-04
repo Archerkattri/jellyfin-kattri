@@ -75,6 +75,7 @@ pub(super) fn start(
     let stop = Arc::new(AtomicBool::new(false));
     let thread_stop = Arc::clone(&stop);
     let sender = events.sender.clone();
+    let scope = events.session_scope;
     let ctx = events.ctx.clone();
     let spawned = thread::Builder::new()
         .name("jellyfin-session-socket".into())
@@ -87,7 +88,10 @@ pub(super) fn start(
                     // A reconnect can be a new session record on the server, which starts without
                     // capabilities. Ask for a fresh advertisement before reading commands.
                     if sender
-                        .blocking_send(WorkerEvent::SessionSocketConnected)
+                        .blocking_send(super::session_scoped_event(
+                            scope,
+                            WorkerEvent::SessionSocketConnected,
+                        ))
                         .is_ok()
                     {
                         ctx.request_repaint();
@@ -100,7 +104,9 @@ pub(super) fn start(
                     let Some(event) = worker_event(inbound) else {
                         return true;
                     };
-                    let sent = sender.blocking_send(event).is_ok();
+                    let sent = sender
+                        .blocking_send(super::session_scoped_event(scope, event))
+                        .is_ok();
                     ctx.request_repaint();
                     sent
                 },

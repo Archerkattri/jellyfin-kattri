@@ -356,6 +356,51 @@ async fn pause_interrupts_a_stalled_body_flushes_and_resumes_from_durable_offset
 }
 
 #[tokio::test]
+async fn checkpoint_timer_flushes_a_small_stalled_body_before_pause() {
+    let body = content(TOTAL);
+    let server = start(Arc::new(move |_, _| stalled(&body, "v1", 64))).await;
+    let mut h = harness(Duration::from_millis(1));
+    h.store.ensure_dir().unwrap();
+    h.cfg.sync_interval = Duration::from_millis(20);
+    let mut transfer = Transfer::new(server.base.clone());
+    let pause = transfer.pause_handle();
+    let cfg = h.cfg.clone();
+    let running = tokio::spawn(async move { transfer.run(&cfg, None).await });
+
+    tokio::time::timeout(Duration::from_secs(3), async {
+        loop {
+            let flushed = fs::read_dir(h.store.dir())
+                .unwrap()
+                .filter_map(Result::ok)
+                .any(|entry| entry.metadata().is_ok_and(|file| file.len() == 64));
+            if flushed {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    })
+    .await
+    .expect("small tail flushes before pause");
+    pause.store(true, Ordering::SeqCst);
+    assert_eq!(running.await.unwrap(), Outcome::Paused);
+}
+
+#[tokio::test]
+async fn pause_before_first_poll_does_not_start_a_request() {
+    let server = start(Arc::new(|_, _| full(b"fixture", "v1"))).await;
+    let h = harness(Duration::from_millis(1));
+    let mut transfer = Transfer::new(server.base.clone());
+    transfer.pause_handle().store(true, Ordering::SeqCst);
+
+    assert_eq!(transfer.run(&h.cfg, None).await, Outcome::Paused);
+    assert!(server.requests().is_empty());
+    assert_eq!(transfer.job().snapshot().durable_offset, 0);
+    assert_eq!(transfer.temp_name(), None);
+
+    assert_eq!(transfer.run(&h.cfg, None).await, Outcome::Committed);
+}
+
+#[tokio::test]
 async fn pause_cancels_request_stalled_before_response_headers() {
     let body = content(TOTAL);
     let server = start(Arc::new(move |_, _| full(&body, "\"v1\""))).await;
@@ -844,7 +889,7 @@ async fn failing_subtitle_does_not_fail_the_video_and_manifest_has_no_urls() {
 }
 
 #[tokio::test]
-async fn dropped_transfer_resumes_from_persisted_offset_at_half() {
+async fn dropped_transfer_resumes_from_timed_checkpoint() {
     let body = content(TOTAL);
     let scripted = body.clone();
     let server = start(Arc::new(move |index, recorded: &Recorded| {
@@ -859,6 +904,7 @@ async fn dropped_transfer_resumes_from_persisted_offset_at_half() {
     let record_path = h._dir.path().join("snapshot.json");
     let mut cfg = h.cfg.clone();
     cfg.snapshot_path = Some(record_path.clone());
+    cfg.sync_interval = Duration::from_millis(20);
     let url = format!("{}/Items/abc/Download", server.base);
 
     let mut first = Transfer::new(url.clone());
@@ -870,7 +916,7 @@ async fn dropped_transfer_resumes_from_persisted_offset_at_half() {
     drop(first);
 
     let record = persist::load(&record_path).expect("record survives the kill");
-    assert_eq!(record.durable_offset, HALF as u64);
+    assert_eq!(record.durable_offset, CUT_AFTER as u64);
     assert_eq!(record.state, PersistedState::Queued);
     let (job, temp_name) = record.into_job().expect("restore job");
     let mut resumed = Transfer::restored(url, job, temp_name);
@@ -879,8 +925,11 @@ async fn dropped_transfer_resumes_from_persisted_offset_at_half() {
 
     assert_eq!(outcome, Outcome::Committed);
     let requests = server.requests();
-    assert_eq!(requests[1].range.as_deref(), Some("bytes=524288-"));
-    assert_eq!(range_start(&requests[1]), HALF);
+    assert_eq!(
+        requests[1].range.as_deref(),
+        Some(format!("bytes={CUT_AFTER}-").as_str())
+    );
+    assert_eq!(range_start(&requests[1]), CUT_AFTER);
     assert_eq!(final_bytes(&h, &resumed), body);
     assert_eq!(resumed.notice(), None, "no notice on a clean resume");
     let record = persist::load(&record_path).expect("terminal record");
@@ -904,6 +953,7 @@ async fn dropped_transfer_then_ranges_ignored_restarts_from_zero_with_notice() {
     let record_path = h._dir.path().join("snapshot.json");
     let mut cfg = h.cfg.clone();
     cfg.snapshot_path = Some(record_path.clone());
+    cfg.sync_interval = Duration::from_millis(20);
     let url = format!("{}/x", server.base);
 
     let mut first = Transfer::new(url.clone());
@@ -924,7 +974,10 @@ async fn dropped_transfer_then_ranges_ignored_restarts_from_zero_with_notice() {
 
     assert_eq!(outcome, Outcome::Committed);
     let requests = server.requests();
-    assert_eq!(requests[1].range.as_deref(), Some("bytes=524288-"));
+    assert_eq!(
+        requests[1].range.as_deref(),
+        Some(format!("bytes={CUT_AFTER}-").as_str())
+    );
     assert_eq!(final_bytes(&h, &resumed), body);
     assert_eq!(resumed.notice(), Some(Notice::RangesIgnored));
 }

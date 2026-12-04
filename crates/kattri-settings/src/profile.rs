@@ -20,7 +20,7 @@
 //!   switch has made another profile active.
 //! - Switching is restart-based (M2-13). [`ProfileStore::set_active`] only persists the pointer;
 //!   the caller restarts the process with `--profile <name>`.
-//! - No file locking. Two processes writing the same index: last writer wins (M2-01).
+//! - Profile index mutations take an exclusive lock and reload the current index.
 
 use std::fs::{self, File};
 use std::io::{self, Read, Write};
@@ -39,6 +39,13 @@ use crate::store::{self, LoadWarning, MAX_SETTINGS_BYTES};
 pub const PROFILE_INDEX_VERSION: u32 = 1;
 /// File name of the index inside the profiles directory.
 pub const PROFILE_INDEX_FILE: &str = "index.toml";
+const PROFILE_RENAME_FILE: &str = "rename.pending.toml";
+
+#[derive(Serialize, Deserialize)]
+struct PendingRename {
+    old: String,
+    new: String,
+}
 /// File name of each profile's settings inside its folder.
 pub const PROFILE_SETTINGS_FILE: &str = "settings.toml";
 /// Folder inside the profiles directory that receives removed profile folders.
@@ -256,12 +263,14 @@ impl ProfileStore {
     /// refused with an error and is not overwritten.
     pub fn open(dir: impl Into<PathBuf>) -> Result<Self, ProfileError> {
         let dir = dir.into();
+        let _lock = lock_profile_index(&dir)?;
         let index_path = dir.join(PROFILE_INDEX_FILE);
         match fs::read_to_string(&index_path) {
-            Ok(text) => Ok(Self {
-                index: parse_index(&text)?,
-                dir,
-            }),
+            Ok(text) => {
+                let index = parse_index(&text)?;
+                recover_rename(&dir, &index)?;
+                Ok(Self { dir, index })
+            }
             Err(err) if err.kind() == io::ErrorKind::NotFound => {
                 let index = ProfileIndex {
                     schema_version: PROFILE_INDEX_VERSION,
@@ -321,6 +330,7 @@ impl ProfileStore {
     /// Create a profile with default settings. The name must be valid, unique and not an
     /// existing folder on disk.
     pub fn create(&mut self, name: &str) -> Result<(), ProfileError> {
+        let _lock = self.lock_current_index()?;
         validate_profile_name(name)?;
         self.ensure_unique(name, None)?;
         let dir = self.dir.join(name);
@@ -348,6 +358,7 @@ impl ProfileStore {
     /// Rename a profile. Renaming the default or the active profile moves that pointer too.
     /// Renaming to the same name is a no-op.
     pub fn rename(&mut self, old: &str, new: &str) -> Result<(), ProfileError> {
+        let _lock = self.lock_current_index()?;
         let pos = self.position(old)?;
         if old == new {
             return Ok(());
@@ -368,7 +379,14 @@ impl ProfileStore {
             None
         };
         let moved = from.exists();
+        let journal = self.dir.join(PROFILE_RENAME_FILE);
         if moved {
+            let pending = PendingRename {
+                old: old.to_owned(),
+                new: new.to_owned(),
+            };
+            let text = toml::to_string(&pending).map_err(io::Error::other)?;
+            write_atomic(&journal, text.as_bytes())?;
             fs::rename(&from, &to)?;
         }
         if let Some(rebind) = &settings_rebind
@@ -397,6 +415,9 @@ impl ProfileStore {
             }
             return Err(err);
         }
+        if moved {
+            fs::remove_file(journal)?;
+        }
         Ok(())
     }
 
@@ -404,6 +425,7 @@ impl ProfileStore {
     ///
     /// Refused for the last profile, the default profile, and the active profile.
     pub fn delete(&mut self, name: &str) -> Result<(), ProfileError> {
+        let _lock = self.lock_current_index()?;
         let pos = self.position(name)?;
         if self.index.profiles.len() == 1 {
             return Err(ProfileError::LastProfile);
@@ -441,6 +463,7 @@ impl ProfileStore {
     /// The target's settings file must pass the no-credential check, so a switch into a profile
     /// with a credential-like key is refused and the active pointer is unchanged.
     pub fn set_active(&mut self, name: &str) -> Result<(), ProfileError> {
+        let _lock = self.lock_current_index()?;
         self.position(name)?;
         self.load_settings(name)?;
         if self.index.active == name {
@@ -460,7 +483,9 @@ impl ProfileStore {
 
     /// Validate and atomically write a profile's settings.
     pub fn save_settings(&self, name: &str, settings: &Settings) -> Result<(), ProfileError> {
-        let path = self.settings_path(name)?;
+        let mut current = self.clone();
+        let _lock = current.lock_current_index()?;
+        let path = current.settings_path(name)?;
         store::save(&path, settings)?;
         Ok(())
     }
@@ -488,6 +513,15 @@ impl ProfileStore {
             });
         }
         Ok(())
+    }
+
+    fn lock_current_index(&mut self) -> Result<File, ProfileError> {
+        let lock = lock_profile_index(&self.dir)?;
+        let text = fs::read_to_string(self.dir.join(PROFILE_INDEX_FILE))?;
+        let index = parse_index(&text)?;
+        recover_rename(&self.dir, &index)?;
+        self.index = index;
+        Ok(lock)
     }
 
     /// Write `next` to the index file atomically, then make it the in-memory index.
@@ -593,19 +627,69 @@ fn prepare_home_suppression_rebind(
     }))
 }
 
+fn recover_rename(dir: &Path, index: &ProfileIndex) -> Result<(), ProfileError> {
+    let journal = dir.join(PROFILE_RENAME_FILE);
+    let text = match fs::read_to_string(&journal) {
+        Ok(text) => text,
+        Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(()),
+        Err(error) => return Err(error.into()),
+    };
+    let pending: PendingRename = toml::from_str(&text).map_err(io::Error::other)?;
+    validate_profile_name(&pending.old)?;
+    validate_profile_name(&pending.new)?;
+    let from = dir.join(&pending.old);
+    let to = dir.join(&pending.new);
+    match (
+        index.profiles.contains(&pending.old),
+        index.profiles.contains(&pending.new),
+    ) {
+        (true, false) if from.exists() && !to.exists() => {}
+        (true, false) if !from.exists() && to.exists() => {
+            let settings = to.join(PROFILE_SETTINGS_FILE);
+            if let Some(rebind) =
+                prepare_home_suppression_rebind(&settings, &pending.new, &pending.old)?
+            {
+                write_atomic(&settings, &rebind.rewritten)?;
+            }
+            fs::rename(to, from)?;
+        }
+        (false, true) if !from.exists() && to.exists() => {}
+        _ => {
+            return Err(ProfileError::InvalidIndex {
+                reason: "pending profile rename conflicts with the index or folders",
+            });
+        }
+    }
+    fs::remove_file(journal)?;
+    Ok(())
+}
+
+fn lock_profile_index(dir: &Path) -> io::Result<File> {
+    fs::create_dir_all(dir)?;
+    let lock = File::options()
+        .read(true)
+        .write(true)
+        .create(true)
+        .truncate(false)
+        .open(dir.join("index.lock"))?;
+    lock.lock()?;
+    Ok(lock)
+}
+
 /// Write `bytes` to `path` through a temporary file in the same folder: write, flush to disk,
 /// then rename over the target. A crash leaves the old file or the new one, never a partial one.
-fn write_atomic(path: &Path, bytes: &[u8]) -> io::Result<()> {
+pub fn write_atomic(path: &Path, bytes: &[u8]) -> io::Result<()> {
     let dir = path
         .parent()
         .filter(|p| !p.as_os_str().is_empty())
         .unwrap_or_else(|| Path::new("."));
     fs::create_dir_all(dir)?;
     let tmp = path.with_extension(format!("tmp-{}", std::process::id()));
+    let mut file = File::options().write(true).create_new(true).open(&tmp)?;
     let result: io::Result<()> = (|| {
-        let mut file = File::create(&tmp)?;
         file.write_all(bytes)?;
         file.sync_all()?;
+        drop(file);
         // std::fs::rename replaces an existing destination on Windows and Unix.
         fs::rename(&tmp, path)
     })();

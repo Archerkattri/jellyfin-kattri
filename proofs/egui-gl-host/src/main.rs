@@ -274,6 +274,10 @@ fn dispatch_playback_event(
             app.playback_loaded(generation);
             None
         }
+        mpv_host::PlaybackLifecycle::CloseUnreportedLiveStream(live_stream_id) => {
+            app.close_live_tv_stream(live_stream_id);
+            None
+        }
         mpv_host::PlaybackLifecycle::End(end) => {
             let result = app.on_playback_end(
                 end.generation,
@@ -1667,37 +1671,7 @@ impl<'session> GlHost<'session> {
             let replacement_subtitle_stream_index = subtitle_replacement
                 .then(|| playback.subtitle_stream_index())
                 .flatten();
-            let relay_url = playback.url().to_owned();
-            let load_result = if quality_replacement && playback.reuses_active_relay() {
-                let (report_metadata, resume_position_ticks) = playback.into_reuse_parts();
-                let live_stream_id = report_metadata.live_stream_id.clone();
-                let live_channel_id = live_stream_id
-                    .as_ref()
-                    .map(|_| report_metadata.item_id.clone());
-                let audio_settings = self.kattri_app.playback_audio_settings();
-                let load = ItemLoadSettings {
-                    audio: &audio_settings,
-                    playback: self.kattri_app.playback_settings(),
-                    subtitles: self.kattri_app.subtitle_settings(),
-                    video: self.kattri_app.video_settings(),
-                    series_id,
-                    language_memory: self.kattri_app.series_language_memory(),
-                };
-                (
-                    self.mpv.reload_active_relay(
-                        relay_url.as_str(),
-                        report_metadata,
-                        resume_position_ticks,
-                        RelayLoadOptions {
-                            generation: self.kattri_app.playback_start_generation(),
-                            preserve_paused,
-                        },
-                        load,
-                    ),
-                    live_stream_id,
-                    live_channel_id,
-                )
-            } else {
+            let load_result = {
                 let (url, relay, report_metadata, resume_position_ticks) = playback.into_parts();
                 let live_stream_id = report_metadata.live_stream_id.clone();
                 let live_channel_id = live_stream_id
@@ -2468,6 +2442,9 @@ impl<'session> GlHost<'session> {
     }
 
     fn flush_playback_reports(&mut self) {
+        while let Some(id) = self.mpv.take_unreported_live_stream() {
+            self.kattri_app.close_live_tv_stream(id);
+        }
         let app = &mut self.kattri_app;
         self.mpv
             .flush_report_actions(self.osd_clock.elapsed(), |action| {
@@ -2895,9 +2872,8 @@ fn osd_controls(
                 // The app negotiates before the host stops the outgoing stream. A
                 // `Some(false)` result means the viewer was playing and the handoff
                 // must hold the frame until the new relay is prepared.
-                let active_relay_url = mpv.active_relay_url().map(str::to_owned);
                 if kattri_app
-                    .select_quality(cap, active_relay_url.as_deref())
+                    .select_quality(cap)
                     .is_some_and(|was_paused| !was_paused)
                 {
                     mpv.set_paused(true);

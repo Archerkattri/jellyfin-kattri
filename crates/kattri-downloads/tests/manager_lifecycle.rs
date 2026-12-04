@@ -248,6 +248,12 @@ async fn start_pause_resume_and_list_commit_the_whole_body() {
     ));
 
     wait_for_flushed_bytes(&downloads.join("tmp"), flush_bytes()).await;
+    wait_for(
+        &manager,
+        "durable progress while the transfer still owns the job",
+        |jobs| jobs[0].running && jobs[0].durable_offset >= flush_bytes(),
+    )
+    .await;
     manager.pause(ITEM).expect("pause a running job");
     let paused = wait_for(&manager, "pause to stop the transfer", |jobs| {
         !jobs[0].running

@@ -2142,7 +2142,6 @@ struct BurnInSubtitleReplacementLoad {
 }
 
 /// An attempted quality change waiting for the freshly negotiated relay to open.
-#[derive(Clone, Debug, PartialEq, Eq)]
 struct QualityChangeLoad {
     request_id: u64,
     playback_generation: u64,
@@ -2152,10 +2151,10 @@ struct QualityChangeLoad {
     /// The persisted cap before this replacement was requested. Restored on
     /// failed or superseded handoffs so a never-loaded replacement cannot commit.
     previous_persisted_cap: Option<u64>,
-    position_ticks: i64,
     was_paused: bool,
     rollback: bool,
     queued: bool,
+    negotiated: Option<(PlaybackSelection, PlaybackInfoResponse)>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -2320,7 +2319,7 @@ pub struct KattriApp {
     pub(crate) batch_downloads: BatchQueue,
     /// When each batch item was handed to the worker, so an empty rows snapshot does not count
     /// a just-started job as finished.
-    batch_started: HashMap<String, Instant>,
+    batch_started: HashSet<String>,
     /// Last update result for the update panel. Only the UI thread writes it.
     pub(crate) update: UpdateState,
     pub(crate) connection: ConnectionStatus,
@@ -3122,7 +3121,7 @@ impl KattriApp {
             loaded_search: None,
             downloads: DownloadsState::default(),
             batch_downloads: BatchQueue::default(),
-            batch_started: HashMap::new(),
+            batch_started: HashSet::new(),
             update: UpdateState::default(),
             unsupported_catalog_filters: Vec::new(),
             selected_artwork_texture: None,
@@ -3672,11 +3671,7 @@ impl KattriApp {
     /// outgoing frame while the new relay is negotiated. `None` means no change
     /// was started (invalid state, a competing handoff, or an unavailable position).
     /// The old relay stays selected until the new one is prepared successfully.
-    pub fn select_quality(
-        &mut self,
-        bitrate_cap: Option<u64>,
-        active_relay_url: Option<&str>,
-    ) -> Option<bool> {
+    pub fn select_quality(&mut self, bitrate_cap: Option<u64>) -> Option<bool> {
         let active = self.active_playback.clone()?;
         // One handoff at a time: a subtitle switch and a quality change cannot
         // both own the outgoing relay.
@@ -3740,7 +3735,6 @@ impl KattriApp {
             position.position_ticks,
             was_paused,
             false,
-            active_relay_url,
         ) {
             Some(was_paused)
         } else {
@@ -3755,7 +3749,6 @@ impl KattriApp {
         position_ticks: i64,
         was_paused: bool,
         rollback: bool,
-        active_relay_url: Option<&str>,
     ) -> bool {
         let request_id = self.allocate_request_id();
         let source_id = self
@@ -3781,7 +3774,6 @@ impl KattriApp {
                         start_time_ticks: Some(position_ticks),
                         burn_in_subtitles,
                         subtitle_stream_index: active.burn_in_subtitle_stream_index,
-                        active_relay_url: active_relay_url.map(str::to_owned),
                     },
                 )
             });
@@ -3805,12 +3797,12 @@ impl KattriApp {
                 rollback,
             });
             self.quality_change_load = Some(QualityChangeLoad {
+                negotiated: None,
                 request_id,
                 playback_generation: active.start_request_id,
                 item_id: active.item_id,
                 bitrate_cap,
                 previous_persisted_cap,
-                position_ticks,
                 was_paused,
                 rollback,
                 queued: false,
@@ -4208,6 +4200,16 @@ impl KattriApp {
         let Some(load) = self.quality_change_load.take() else {
             return false;
         };
+        if let Some((selection, info)) = load.negotiated
+            && let Some(active) = self.active_playback.as_mut()
+        {
+            if self.playback_request_id == active.options_request_id {
+                self.playback_request_id = load.request_id;
+                self.playback_info = Some(info);
+            }
+            active.options_request_id = load.request_id;
+            active.selection = selection;
+        }
         self.persist_playback_bitrate_cap(load.bitrate_cap);
         self.quality_change_feedback = None;
         true
@@ -9462,9 +9464,13 @@ impl KattriApp {
     /// Starts a download of `item_id` from the connected server. The title stays in memory for
     /// the page; the worker does not receive it.
     pub fn start_download(&mut self, item_id: &str, title: &str) {
+        self.try_start_download(item_id, title);
+    }
+
+    fn try_start_download(&mut self, item_id: &str, title: &str) -> bool {
         self.downloads.clear_error();
         if !self.ensure_downloads_open() {
-            return;
+            return false;
         }
         let sent = self
             .worker
@@ -9474,9 +9480,10 @@ impl KattriApp {
         if sent.is_err() {
             self.downloads
                 .fail(ui_text(ids::APP_ERROR_DOWNLOAD_QUEUE).to_owned());
-            return;
+            return false;
         }
         self.downloads.remember_title(item_id, title);
+        true
     }
 
     /// Applies a played-state change to every selected catalog item. This mirrors the card
@@ -9650,11 +9657,7 @@ impl KattriApp {
             .filter(|row| row.running)
             .map(|row| row.item_id.clone())
             .collect();
-        for (item_id, started_at) in &self.batch_started {
-            if started_at.elapsed() < Duration::from_secs(3) {
-                running.insert(item_id.clone());
-            }
-        }
+        running.extend(self.batch_started.iter().cloned());
         let failed: HashSet<String> = self
             .downloads
             .rows
@@ -9676,23 +9679,15 @@ impl KattriApp {
             if tracked.contains(&candidate.item_id) {
                 return DispatchResult::AlreadyTracked;
             }
-            self.start_download(&candidate.item_id, &candidate.title);
+            if !self.try_start_download(&candidate.item_id, &candidate.title) {
+                return DispatchResult::Failed;
+            }
             started.push(candidate.item_id.clone());
             DispatchResult::Started
         });
         self.batch_downloads = batch;
 
-        let now = Instant::now();
-        for item_id in started {
-            self.batch_started.insert(item_id, now);
-        }
-        let rows = &self.downloads.rows;
-        self.batch_started.retain(|item_id, started_at| {
-            started_at.elapsed() < Duration::from_secs(3)
-                || rows
-                    .iter()
-                    .any(|row| &row.item_id == item_id && row.running)
-        });
+        self.batch_started.extend(started);
 
         if let Some(event) = event
             && event.summary.complete
@@ -11737,10 +11732,11 @@ impl KattriApp {
     }
 
     fn receive_worker_events(&mut self, ctx: &egui::Context) {
-        loop {
+        // The bounded mailbox can refill while this frame is consuming it.
+        for _ in 0..crate::worker::WORKER_FRAME_EVENT_BUDGET {
             let event = self.worker.as_ref().and_then(ApiWorker::try_recv);
             let Some(event) = event else {
-                break;
+                return;
             };
 
             // One staleness boundary for every session-scoped event: a result issued under an
@@ -13009,6 +13005,20 @@ impl KattriApp {
                     }
                 }
                 WorkerEvent::DownloadsUpdated { rows, .. } => self.downloads.apply_rows(rows),
+                WorkerEvent::DownloadStartFinished { item_id, result } => {
+                    self.batch_started.remove(&item_id);
+                    match result {
+                        Ok(rows) => self.downloads.apply_rows(rows),
+                        Err(message) => {
+                            self.batch_downloads.start_failed(&item_id);
+                            self.downloads.fail(message);
+                        }
+                    }
+                }
+                WorkerEvent::DownloadsOpenFailed { message } => {
+                    self.downloads.opened = false;
+                    self.downloads.fail(message);
+                }
                 WorkerEvent::DownloadFailed { message, .. } => self.downloads.fail(message),
                 WorkerEvent::UpdateFinished { outcome } => self.update.finish(outcome),
                 WorkerEvent::ReleaseCheckFinished { request_id, result } => {
@@ -13824,6 +13834,18 @@ impl KattriApp {
                         continue;
                     };
                     load.queued = true;
+                    load.negotiated =
+                        playback
+                            .take_quality_selection()
+                            .map(|(source_index, method, info)| {
+                                (
+                                    PlaybackSelection {
+                                        source_index,
+                                        method: selection_method(method),
+                                    },
+                                    info,
+                                )
+                            });
                     playback.set_resume_position_ticks(Some(pending.position_ticks));
                     playback.set_preserve_paused(Some(pending.was_paused));
                     // The applied cap is committed only when mpv reports FileLoaded for
@@ -14090,6 +14112,7 @@ impl KattriApp {
                 _ => {}
             }
         }
+        ctx.request_repaint();
     }
 }
 
@@ -21630,7 +21653,7 @@ mod quality_change_tests {
     #[test]
     fn quality_change_captures_position_and_pause_before_handoff() {
         let (mut app, _) = quality_app(false);
-        let result = app.select_quality(Some(20_000_000), None);
+        let result = app.select_quality(Some(20_000_000));
         assert!(
             result.is_some(),
             "handoff accepted: feedback={:?} active={:?} pending={} load={} cap={:?} pos={:?}",
@@ -21650,7 +21673,6 @@ mod quality_change_tests {
         assert!(pending.position_ticks > 0, "position must be snapshotted");
         assert!(!pending.was_paused);
         let load = app.quality_change_load.as_ref().expect("load");
-        assert_eq!(load.position_ticks, pending.position_ticks);
         assert_eq!(load.bitrate_cap, Some(20_000_000));
 
         let commands = app
@@ -21670,9 +21692,9 @@ mod quality_change_tests {
     #[test]
     fn quality_change_is_refused_while_another_handoff_is_pending() {
         let (mut app, _) = quality_app(true);
-        assert!(app.select_quality(Some(20_000_000), None).is_some());
+        assert!(app.select_quality(Some(20_000_000)).is_some());
         assert!(
-            app.select_quality(Some(40_000_000), None).is_none(),
+            app.select_quality(Some(40_000_000)).is_none(),
             "a second change must not displace the first attempt"
         );
         let pending = app.quality_change.pending().expect("pending change");
@@ -21682,7 +21704,7 @@ mod quality_change_tests {
     #[test]
     fn a_stale_quality_result_does_not_apply() {
         let (mut app, sender) = quality_app(true);
-        app.select_quality(Some(20_000_000), None)
+        app.select_quality(Some(20_000_000))
             .expect("handoff accepted");
         let request_id = app.quality_change.pending().expect("pending").request_id;
         // A failure under an abandoned generation must be ignored.
@@ -21704,7 +21726,7 @@ mod quality_change_tests {
     #[test]
     fn a_quality_negotiation_failure_keeps_the_prior_cap_and_stream() {
         let (mut app, sender) = quality_app(false);
-        app.select_quality(Some(20_000_000), None)
+        app.select_quality(Some(20_000_000))
             .expect("handoff accepted");
         let request_id = app.quality_change.pending().expect("pending").request_id;
         sender
@@ -21732,12 +21754,12 @@ mod quality_change_tests {
         app.settings.settings_mut().playback.max_streaming_bitrate = 0;
         app.playback_overrides.max_streaming_bitrate = Some(0);
         app.quality_change_load = Some(QualityChangeLoad {
+            negotiated: None,
             request_id: 1,
             playback_generation: 52,
             item_id: "movie".into(),
             bitrate_cap: Some(20_000_000),
             previous_persisted_cap: None,
-            position_ticks: 0,
             was_paused: false,
             rollback: false,
             queued: true,
@@ -21793,7 +21815,7 @@ mod quality_change_tests {
         app.playback_overrides.max_streaming_bitrate = Some(0);
         app.settings.settings_mut().playback.max_streaming_bitrate = 0;
 
-        let result = app.select_quality(Some(20_000_000), Some("http://127.0.0.1/relay"));
+        let result = app.select_quality(Some(20_000_000));
         assert_eq!(
             result, None,
             "known direct-play no-op must not start handoff"
@@ -21843,7 +21865,7 @@ mod quality_change_tests {
     #[test]
     fn prepared_quality_does_not_persist_cap_before_file_loaded() {
         let (mut app, sender) = quality_app(false);
-        app.select_quality(Some(20_000_000), None)
+        app.select_quality(Some(20_000_000))
             .expect("handoff accepted");
         let request_id = app.quality_change.pending().expect("pending").request_id;
         let before = app.settings.settings().playback.max_streaming_bitrate;
@@ -21869,7 +21891,7 @@ mod quality_change_tests {
     #[test]
     fn queued_quality_failure_preserves_previous_cap_and_is_truthful() {
         let (mut app, sender) = quality_app(false);
-        app.select_quality(Some(20_000_000), None)
+        app.select_quality(Some(20_000_000))
             .expect("handoff accepted");
         let request_id = app.quality_change.pending().expect("pending").request_id;
         sender
@@ -21910,7 +21932,7 @@ mod quality_change_tests {
     #[test]
     fn stale_queued_quality_failure_is_ignored() {
         let (mut app, sender) = quality_app(false);
-        app.select_quality(Some(20_000_000), None)
+        app.select_quality(Some(20_000_000))
             .expect("handoff accepted");
         let request_id = app.quality_change.pending().expect("pending").request_id;
         sender
@@ -21950,7 +21972,7 @@ mod quality_change_tests {
     #[test]
     fn queued_quality_host_load_failure_is_truthful() {
         let (mut app, sender) = quality_app(false);
-        app.select_quality(Some(20_000_000), None)
+        app.select_quality(Some(20_000_000))
             .expect("handoff accepted");
         let request_id = app.quality_change.pending().expect("pending").request_id;
         sender
@@ -21970,7 +21992,7 @@ mod quality_change_tests {
     #[test]
     fn stale_prepared_quality_does_not_persist_cap() {
         let (mut app, sender) = quality_app(false);
-        app.select_quality(Some(20_000_000), None)
+        app.select_quality(Some(20_000_000))
             .expect("handoff accepted");
         let request_id = app.quality_change.pending().expect("pending").request_id;
         let before = app.settings.settings().playback.max_streaming_bitrate;
@@ -22015,7 +22037,7 @@ mod quality_change_tests {
     #[test]
     fn quality_cap_commits_once_on_correlated_file_loaded() {
         let (mut app, sender) = quality_app(false);
-        app.select_quality(Some(20_000_000), None)
+        app.select_quality(Some(20_000_000))
             .expect("handoff accepted");
         let request_id = app.quality_change.pending().expect("pending").request_id;
         sender
@@ -22024,7 +22046,18 @@ mod quality_change_tests {
         app.receive_worker_events(&egui::Context::default());
         assert_eq!(app.settings.settings().playback.max_streaming_bitrate, 0);
 
+        let replacement = PlaybackSelection {
+            source_index: 0,
+            method: PlaybackMethod::DirectStream,
+        };
+        app.quality_change_load.as_mut().unwrap().negotiated =
+            Some((replacement, app.playback_info.clone().unwrap()));
         app.playback_loaded(52);
+        assert_eq!(app.active_playback.as_ref().unwrap().selection, replacement);
+        assert_eq!(
+            app.active_playback.as_ref().unwrap().options_request_id,
+            request_id
+        );
         assert_eq!(
             app.settings.settings().playback.max_streaming_bitrate,
             20_000_000,

@@ -65,7 +65,13 @@ impl SavedProfiles {
         let stored = match path.as_deref() {
             None => StoredProfiles::default(),
             Some(file) => match fs::read_to_string(file) {
-                Ok(text) => serde_json::from_str::<StoredProfiles>(&text).unwrap_or_default(),
+                Ok(text) => match serde_json::from_str::<StoredProfiles>(&text) {
+                    Ok(stored) => stored,
+                    Err(error) => {
+                        tracing::warn!(%error, "saved user profiles are invalid; preserving the file");
+                        return Self::open(None);
+                    }
+                },
                 Err(error) if error.kind() == ErrorKind::NotFound => StoredProfiles::default(),
                 Err(error) => {
                     tracing::warn!(%error, "saved user profiles could not be read");
@@ -204,7 +210,7 @@ impl SavedProfiles {
         };
         match serde_json::to_string_pretty(&stored) {
             Ok(json) => {
-                if let Err(error) = fs::write(path, json) {
+                if let Err(error) = kattri_settings::profile::write_atomic(path, json.as_bytes()) {
                     tracing::warn!(%error, "could not write user_profiles.json");
                 }
             }

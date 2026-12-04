@@ -37,6 +37,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::driver::{
     DriverConfig, DriverError, FailureReason, OriginalFileRequest, Outcome, RequestAuth, Transfer,
+    TransferProgress,
 };
 use crate::fs::{FsError, TempStore};
 use crate::messages::Notice;
@@ -122,6 +123,7 @@ struct Entry {
     failure: Option<FailureReason>,
     /// Set while a transfer thread owns the job. Requesting a pause sets this flag.
     pause: Option<Arc<AtomicBool>>,
+    progress: Option<TransferProgress>,
 }
 
 struct Shared {
@@ -215,6 +217,7 @@ impl DownloadManager {
             verification: None,
             failure: None,
             pause: Some(transfer.pause_handle()),
+            progress: Some(transfer.progress_handle()),
         };
         self.launch(shared, item_id, entry, transfer, request_auth)
     }
@@ -277,6 +280,7 @@ impl DownloadManager {
             verification: None,
             failure: None,
             pause: Some(transfer.pause_handle()),
+            progress: Some(transfer.progress_handle()),
         };
         self.launch(shared, item_id, resumed, transfer, request_auth)
     }
@@ -288,7 +292,11 @@ impl DownloadManager {
             .jobs
             .iter()
             .map(|(item_id, entry)| {
-                let snapshot = entry.job.snapshot();
+                let snapshot = entry
+                    .progress
+                    .as_ref()
+                    .and_then(|progress| progress.lock().ok()?.clone())
+                    .unwrap_or_else(|| entry.job.snapshot().clone());
                 JobView {
                     item_id: item_id.clone(),
                     state: snapshot.state,
@@ -384,6 +392,7 @@ fn run_transfer(
             let mut shared = lock(&owner);
             if let Some(entry) = shared.jobs.get_mut(&item_id) {
                 entry.pause = None;
+                entry.progress = None;
             }
             shared.background_error = Some(ManagerError::ThreadStart);
             return;
@@ -402,6 +411,7 @@ fn run_transfer(
             Outcome::Committed | Outcome::Paused | Outcome::NeedsAuth => None,
         };
         entry.pause = None;
+        entry.progress = None;
     }
     if let Err(error) = save_list(&shared) {
         shared.background_error = Some(error);
@@ -585,6 +595,7 @@ fn parse_list(bytes: &[u8]) -> Option<BTreeMap<String, Entry>> {
             verification: entry.verification,
             failure,
             pause: None,
+            progress: None,
         };
         if jobs.insert(entry.item_id, restored).is_some() {
             return None;
@@ -661,6 +672,7 @@ mod tests {
             verification: None,
             failure: None,
             pause: None,
+            progress: None,
         }
     }
 

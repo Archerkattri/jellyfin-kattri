@@ -28,13 +28,14 @@
 use std::fmt;
 use std::net::IpAddr;
 use std::path::{Path, PathBuf};
-use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use jellyfin_api::SessionAuthorization;
 use kattri_client_core::downloads::{
-    DownloadJob, DownloadState, DownloadTransitionError, RangeDecision, RangeResponse, Validators,
+    DownloadJob, DownloadSnapshot, DownloadState, DownloadTransitionError, RangeDecision,
+    RangeResponse, Validators,
 };
 use kattri_platform::DiskSpace;
 use kattri_settings::guard::is_secret_like_value;
@@ -500,6 +501,8 @@ pub enum Outcome {
     Failed(FailureReason),
 }
 
+pub(crate) type TransferProgress = Arc<Mutex<Option<DownloadSnapshot>>>;
+
 /// One download: the job, its temp file name and the in-memory URL.
 pub struct Transfer {
     job: DownloadJob,
@@ -508,6 +511,7 @@ pub struct Transfer {
     temp_name: Option<String>,
     notice: Option<Notice>,
     stop: Arc<AtomicBool>,
+    progress: TransferProgress,
     checksum: Option<ServerChecksum>,
     verification: Option<Verification>,
     /// Absolute offset just past the last byte the current response promised. Used to tell a
@@ -541,6 +545,7 @@ impl Transfer {
             temp_name: None,
             notice: None,
             stop: Arc::new(AtomicBool::new(false)),
+            progress: Default::default(),
             checksum: None,
             verification: None,
             response_end: None,
@@ -563,6 +568,7 @@ impl Transfer {
             temp_name,
             notice: None,
             stop: Arc::new(AtomicBool::new(false)),
+            progress: Default::default(),
             checksum: None,
             verification: None,
             response_end: None,
@@ -593,6 +599,10 @@ impl Transfer {
     /// The notice for the current attempt, if any. At most one per attempt.
     pub fn notice(&self) -> Option<Notice> {
         self.notice
+    }
+
+    pub(crate) fn progress_handle(&self) -> TransferProgress {
+        Arc::clone(&self.progress)
     }
 
     /// Set to request a pause. The driver flushes, syncs and stops at the next chunk.
@@ -636,7 +646,6 @@ impl Transfer {
 
     async fn run_attempts(&mut self, cfg: &DriverConfig, auth: Option<&RequestAuth>) -> Outcome {
         self.notice = None;
-        self.stop.store(false, Ordering::SeqCst);
         match self.job.snapshot().state {
             DownloadState::Queued => {}
             DownloadState::Paused => {
@@ -654,8 +663,18 @@ impl Transfer {
 
         let mut network_failures = 0u32;
         loop {
-            match self.attempt(cfg, auth).await {
-                Step::Done(outcome) => return outcome,
+            let step = if self.stop.load(Ordering::SeqCst) {
+                self.pause(cfg)
+            } else {
+                self.attempt(cfg, auth).await
+            };
+            match step {
+                Step::Done(outcome) => {
+                    if matches!(outcome, Outcome::Paused) {
+                        self.stop.store(false, Ordering::SeqCst);
+                    }
+                    return outcome;
+                }
                 Step::Interrupted => {
                     network_failures += 1;
                     if network_failures >= cfg.max_network_attempts {
@@ -895,6 +914,12 @@ impl Transfer {
                     Err(error) => Step::Done(self.fail(FailureReason::Model(error))),
                 };
             }
+            if !pending.is_empty() && last_sync.elapsed() >= cfg.sync_interval {
+                if let Err(outcome) = self.persist_pending(&mut temp, &mut pending, cfg, true) {
+                    return Step::Done(outcome);
+                }
+                last_sync = Instant::now();
+            }
             let next_chunk = tokio::select! {
                 result = response.chunk() => Some(result),
                 _ = tokio::time::sleep(Duration::from_millis(50)) => None,
@@ -907,9 +932,7 @@ impl Transfer {
             match next_chunk {
                 Ok(Some(bytes)) => {
                     pending.extend_from_slice(&bytes);
-                    if pending.len() >= cfg.sync_chunk_bytes
-                        || last_sync.elapsed() >= cfg.sync_interval
-                    {
+                    if pending.len() >= cfg.sync_chunk_bytes {
                         if let Err(outcome) =
                             self.persist_pending(&mut temp, &mut pending, cfg, false)
                         {
@@ -1087,7 +1110,12 @@ impl Transfer {
         };
         let record = PersistedDownload::capture(self.job.snapshot(), self.temp_name.as_deref());
         match persist::save(path, &record) {
-            Ok(()) => Ok(()),
+            Ok(()) => {
+                if let Ok(mut progress) = self.progress.lock() {
+                    *progress = Some(self.job.snapshot().clone());
+                }
+                Ok(())
+            }
             Err(_) => Err(self.fail(FailureReason::Storage)),
         }
     }

@@ -245,8 +245,6 @@ pub(crate) enum BatchPlanError {
 pub(crate) enum DispatchResult {
     Started,
     AlreadyTracked,
-    // Only the tests refuse a dispatch; the app starts it or sees a tracked row.
-    #[allow(dead_code)]
     Failed,
 }
 
@@ -309,6 +307,14 @@ impl BatchQueue {
             titles: plan.titles,
         });
         Ok(())
+    }
+
+    pub(crate) fn start_failed(&mut self, item_id: &str) {
+        if let Some(batch) = self.current.as_mut()
+            && batch.in_flight.remove(item_id)
+        {
+            batch.failed += 1;
+        }
     }
 
     /// Reconcile finished jobs and use available slots without dropping candidates on pressure.

@@ -33,11 +33,11 @@ dependencies = [
 
 [[package]]
 name = "kattri-guard"
-version = "1.0.5"
+version = "1.0.6"
 
 [[package]]
 name = "kattri-settings"
-version = "1.0.5"
+version = "1.0.6"
 dependencies = [
  "kattri-guard",
  "serde",

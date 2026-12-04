@@ -2,6 +2,7 @@ use std::collections::{HashMap, HashSet, VecDeque};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
+use kattri_client_core::epoch::Epoch;
 use tokio::sync::Notify;
 use tokio::task::{AbortHandle, Id, JoinSet};
 
@@ -17,6 +18,7 @@ pub(super) const EVENT_CAPACITY: usize = 32;
 const READ_CONCURRENCY: usize = 3;
 const ARTWORK_CONCURRENCY: usize = 4;
 const READ_KEYS: usize = 40;
+const RELEASE_CHECK_KEY: usize = 16;
 const SHUTDOWN_GRACE: Duration = Duration::from_secs(2);
 
 /// Submission never waits for HTTP, queue space or event consumption.
@@ -59,6 +61,17 @@ struct Ticket {
     key: Option<usize>,
     revision: u64,
     epoch: u64,
+    session_epoch: Epoch,
+}
+
+impl Ticket {
+    fn is_process_read(self) -> bool {
+        self.lane == Lane::Read && self.key == Some(RELEASE_CHECK_KEY)
+    }
+
+    fn is_background_read(self) -> bool {
+        self.lane == Lane::Read && matches!(self.key, Some(3..=7 | RELEASE_CHECK_KEY | 39))
+    }
 }
 
 struct Queued {
@@ -74,6 +87,7 @@ struct QueueState {
     cancelled_photo_requests: HashSet<u64>,
     versions: [u64; READ_KEYS],
     epoch: u64,
+    session_epoch: Epoch,
     closing: bool,
 }
 
@@ -87,6 +101,7 @@ impl Default for QueueState {
             cancelled_photo_requests: HashSet::new(),
             versions: [0; READ_KEYS],
             epoch: 0,
+            session_epoch: Epoch::NONE,
             closing: false,
         }
     }
@@ -146,6 +161,11 @@ impl WorkerCommand {
                 epoch: *epoch,
                 approval: Err(jellyfin_api::ErrorClass::Unexpected),
             }),
+            Self::DownloadStart { item_id } => Some(WorkerEvent::DownloadStartFinished {
+                item_id: item_id.clone(),
+                result: Err(message),
+            }),
+            Self::DownloadsOpen { .. } => Some(WorkerEvent::DownloadsOpenFailed { message }),
             Self::SetPlayed {
                 request_id,
                 item_id,
@@ -234,7 +254,7 @@ impl WorkerCommand {
     fn read_key(&self) -> Option<usize> {
         use super::HomeCatalogKind;
         match self {
-            Self::CheckLatestRelease { .. } => Some(16),
+            Self::CheckLatestRelease { .. } => Some(RELEASE_CHECK_KEY),
             Self::CheckServer { .. } => Some(0),
             Self::FetchItems { .. } => Some(1),
             // A tab load and a catalog page are the same navigation read: a newer one supersedes
@@ -298,7 +318,7 @@ impl WorkerCommand {
         }
     }
 
-    fn is_boundary(&self) -> bool {
+    pub(super) fn is_boundary(&self) -> bool {
         matches!(
             self,
             Self::Connect { .. }
@@ -325,12 +345,18 @@ impl CommandQueue {
         let key = command.read_key();
         match lane {
             Lane::Control => {
-                if matches!(command, WorkerCommand::Disconnect { .. }) {
+                if let WorkerCommand::Disconnect { forget_saved } = &command {
                     // Idempotent consecutive barriers share one slot. Never evict a
                     // preceding mutation, authentication or playback command.
-                    if state.controls.back().is_some_and(|entry| {
-                        matches!(entry.command, WorkerCommand::Disconnect { .. })
-                    }) {
+                    if let Some(Queued {
+                        command:
+                            WorkerCommand::Disconnect {
+                                forget_saved: pending_forget,
+                            },
+                        ..
+                    }) = state.controls.back_mut()
+                    {
+                        *pending_forget |= *forget_saved;
                         return Ok(());
                     }
                     if state.controls.len() >= CONTROL_CAPACITY + DISCONNECT_CAPACITY {
@@ -360,6 +386,7 @@ impl CommandQueue {
             Lane::Artwork => {}
         }
         if command.is_boundary() {
+            state.session_epoch = state.session_epoch.next();
             Self::invalidate_reads(&mut state);
         }
         let revision = if let Some(key) = key {
@@ -376,6 +403,7 @@ impl CommandQueue {
                 key,
                 revision,
                 epoch: state.epoch,
+                session_epoch: state.session_epoch,
             },
         };
         match lane {
@@ -404,7 +432,7 @@ impl CommandQueue {
 
     fn invalidate_reads(state: &mut QueueState) {
         state.epoch = state.epoch.wrapping_add(1);
-        state.reads.clear();
+        state.reads.retain(|entry| entry.ticket.is_process_read());
         state.artwork.clear();
     }
 
@@ -489,13 +517,21 @@ impl CommandQueue {
         if let Ok(mut state) = self.state.lock() {
             state.closing = true;
             Self::invalidate_reads(&mut state);
+            state.reads.clear();
         }
         self.wake.notify_one();
     }
 
+    pub(super) fn current_session(&self, epoch: Epoch) -> bool {
+        self.state
+            .lock()
+            .is_ok_and(|state| !state.closing && state.session_epoch == epoch)
+    }
+
     fn current(&self, ticket: Ticket) -> bool {
         self.state.lock().is_ok_and(|state| {
-            ticket.epoch == state.epoch
+            !state.closing
+                && (ticket.is_process_read() || ticket.epoch == state.epoch)
                 && ticket
                     .key
                     .is_none_or(|key| ticket.revision == state.versions[key])
@@ -524,7 +560,7 @@ impl CommandQueue {
 
     fn pop_read(&self, allow_background: bool, prefer_background: bool) -> Option<Queued> {
         let mut state = self.state.lock().ok()?;
-        let background = |entry: &Queued| matches!(entry.ticket.key, Some(3..=7 | 16));
+        let background = |entry: &Queued| entry.ticket.is_background_read();
         let preferred = prefer_background
             .then(|| state.reads.iter().position(background))
             .flatten();
@@ -542,7 +578,7 @@ impl CommandQueue {
             state
                 .reads
                 .iter()
-                .any(|entry| !matches!(entry.ticket.key, Some(3..=7 | 16)))
+                .any(|entry| !entry.ticket.is_background_read())
         })
     }
 
@@ -559,15 +595,17 @@ impl CommandQueue {
         self.state.lock().map_or(0, |state| state.controls.len())
     }
 
-    fn take_disconnect(&self) -> Option<Vec<Queued>> {
+    fn take_disconnect(&self) -> Option<(bool, Vec<Queued>)> {
         let mut state = self.state.lock().ok()?;
         let position = state
             .controls
             .iter()
             .position(|entry| matches!(entry.command, WorkerCommand::Disconnect { .. }))?;
         let cancelled = state.controls.drain(..position).collect();
-        state.controls.pop_front();
-        Some(cancelled)
+        let WorkerCommand::Disconnect { forget_saved } = state.controls.pop_front()?.command else {
+            return None;
+        };
+        Some((forget_saved, cancelled))
     }
 
     #[cfg(test)]
@@ -632,13 +670,16 @@ async fn run_with_grace(
         if queue.closing() && closing_at.is_none() {
             closing_at = Some(tokio::time::Instant::now() + grace);
         }
-        if let Some(cancelled) = queue.take_disconnect() {
+        if let Some((forget_saved, cancelled)) = queue.take_disconnect() {
             // A local sign-out is an explicit cancellation boundary, not queue
             // pressure. Acknowledge every affected ordered HTTP operation.
             invalidation = invalidation.wrapping_add(1);
-            state.clear_authentication();
-            read_state.clear_authentication();
-            for job in active.values_mut() {
+            state.clear_authentication(forget_saved);
+            read_state.clear_authentication(forget_saved);
+            for job in active
+                .values_mut()
+                .filter(|job| !job.ticket.is_process_read())
+            {
                 job.abort.abort();
                 job.disconnected = true;
                 if let Some(event) = job.cancellation.take() {
@@ -671,7 +712,10 @@ async fn run_with_grace(
             let cancellation = queued.command.cancellation_event(true);
             let photo_request_id = queued.command.photo_request_id();
             let mut command_state = std::mem::take(&mut state);
-            let sink = events.for_request();
+            // A disconnect can arrive while the ordered task is awaiting I/O.
+            state.downloads.clone_from(&command_state.downloads);
+            state.saved_sign_in.clone_from(&command_state.saved_sign_in);
+            let sink = events.for_request(queued.ticket.session_epoch);
             let device = device_id.clone();
             let abort = jobs.spawn(async move {
                 let authenticated = command_state.session.is_some();
@@ -710,10 +754,7 @@ async fn run_with_grace(
                 for _ in count..limit {
                     let background_count = active
                         .values()
-                        .filter(|job| {
-                            job.ticket.lane == Lane::Read
-                                && matches!(job.ticket.key, Some(3..=7 | 16))
-                        })
+                        .filter(|job| job.ticket.is_background_read())
                         .count();
                     let queued = if lane == Lane::Read {
                         let active_reads = active
@@ -731,7 +772,7 @@ async fn run_with_grace(
                     let Some(queued) = queued else { break };
                     let photo_request_id = queued.command.photo_request_id();
                     let mut command_state = read_state.read_snapshot();
-                    let sink = events.for_request();
+                    let sink = events.for_request(queued.ticket.session_epoch);
                     let device = device_id.clone();
                     let abort = jobs.spawn(async move {
                         let authenticated = command_state.session.is_some();
@@ -770,15 +811,15 @@ async fn run_with_grace(
                     Some(Ok((id, completed))) => if let Some(job) = active.remove(&id) {
                         queue.finish_photo_request(job.photo_request_id);
                         let current = !job.disconnected && (job.ticket.lane == Lane::Control || queue.current(job.ticket));
-                        if completed.reauthentication && current {
+                        if completed.reauthentication && current && queue.current_session(job.ticket.session_epoch) {
                             invalidation = invalidation.wrapping_add(1);
                             queue.cancel_reads();
-                            state.clear_authentication();
-                            read_state.clear_authentication();
+                            state.clear_authentication(true);
+                            read_state.clear_authentication(true);
                         }
                         if job.ticket.lane == Lane::Control && !job.disconnected {
                             state = completed.state;
-                            if job.invalidation != invalidation { state.clear_authentication(); }
+                            if job.invalidation != invalidation { state.clear_authentication(true); }
                             read_state = state.read_snapshot();
                         }
                     },
@@ -826,6 +867,60 @@ mod photo_cancellation_tests {
             image_tag: None,
             photo_index: request_id as usize,
             visible: true,
+        }
+    }
+
+    #[test]
+    fn disconnect_keeps_its_policy_and_advances_session_scope() {
+        let queue = CommandQueue::default();
+        assert!(queue.current_session(Epoch::NONE));
+        queue
+            .send(WorkerCommand::Disconnect {
+                forget_saved: false,
+            })
+            .unwrap();
+        assert!(!queue.current_session(Epoch::NONE));
+        assert!(!queue.take_disconnect().unwrap().0);
+
+        queue
+            .send(WorkerCommand::Disconnect {
+                forget_saved: false,
+            })
+            .unwrap();
+        queue
+            .send(WorkerCommand::Disconnect { forget_saved: true })
+            .unwrap();
+        assert!(queue.take_disconnect().unwrap().0);
+    }
+
+    #[test]
+    fn release_check_survives_session_boundary_and_home_rows_stay_background() {
+        let queue = CommandQueue::default();
+        queue
+            .send(WorkerCommand::CheckLatestRelease { request_id: 1 })
+            .unwrap();
+        queue
+            .send(WorkerCommand::Disconnect {
+                forget_saved: false,
+            })
+            .unwrap();
+        let check = queue.pop(Lane::Read).expect("process check");
+        assert!(queue.current(check.ticket));
+
+        for row in [
+            HomeRowKind::ContinueWatching,
+            HomeRowKind::NextUp,
+            HomeRowKind::LatestMovies,
+            HomeRowKind::LatestShows,
+        ] {
+            let ticket = Ticket {
+                lane: Lane::Read,
+                key: Some(home_row_read_key(row)),
+                revision: 0,
+                epoch: 0,
+                session_epoch: Epoch::NONE,
+            };
+            assert!(ticket.is_background_read());
         }
     }
 
