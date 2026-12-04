@@ -39,7 +39,7 @@ The table reports medians across the five measured launches per app (runs 2–6)
 
 ![Kattri vs Jellyfin Desktop benchmark](assets/benchmark/kattri-vs-desktop.gif)
 
-[Watch the 4K version (MP4, 2.8 MB, 13.5 s)](assets/benchmark/kattri-vs-desktop.mp4)
+[Watch the 4K version (MP4, 2.3 MB, 13.5 s)](assets/benchmark/kattri-vs-desktop.mp4)
 
 The clip is generated from code (Remotion): a single Jellyfin Kattri mark
 carries the whole sequence, moving from the opening to the corner of the comparison and back. The
