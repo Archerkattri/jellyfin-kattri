@@ -12,9 +12,14 @@
 
 <p align="center"><strong>A native Rust desktop player for Jellyfin.</strong></p>
 <p align="center">
-  <a href="https://github.com/Archerkattri/jellyfin-kattri/releases/latest"><strong>Download Kattri</strong></a>
+  <a href="https://github.com/Archerkattri/jellyfin-kattri/releases/download/v1.0.6/JellyfinKattri-1.0.6-x64.msi"><img src="https://img.shields.io/badge/Download-Windows%20(x64)-0078D4?style=for-the-badge&logo=windows&logoColor=white" alt="Download for Windows x64"></a>
+  <a href="https://github.com/Archerkattri/jellyfin-kattri/releases/download/v1.0.6/kattri-1.0.6-macos-universal.dmg"><img src="https://img.shields.io/badge/Download-macOS%20(M%E2%80%91Chip%20%26%20Intel)-111111?style=for-the-badge&logo=apple&logoColor=white" alt="Download for macOS Apple Silicon and Intel"></a>
+  <a href="https://github.com/Archerkattri/jellyfin-kattri/releases/download/v1.0.6/kattri-1.0.6-linux-x64.AppImage"><img src="https://img.shields.io/badge/Download-Linux%20(AppImage)-FCC624?style=for-the-badge&logo=linux&logoColor=black" alt="Download for Linux AppImage"></a>
+</p>
+<p align="center">
+  <a href="#install">All installers &amp; portable builds</a>
   · <a href="assets/benchmark/kattri-vs-desktop.mp4">Watch the 4K showcase</a>
-  · <a href="#install">Installation guide</a>
+  · <a href="https://github.com/Archerkattri/jellyfin-kattri/releases/tag/v1.0.6">Release v1.0.6</a>
 </p>
 <p align="center">Windows · macOS · Linux · Works with your existing Jellyfin server</p>
 
@@ -96,13 +101,13 @@ Download the installer for your platform from the
 [releases page](https://github.com/Archerkattri/jellyfin-kattri/releases). The current
 release is **v1.0.6**.
 
-| Platform | Download | Notes |
+| Platform | Direct Download (`v1.0.6`) | Notes |
 | --- | --- | --- |
-| Windows x64 | `JellyfinKattri-1.0.6-x64.msi`, `JellyfinKattri-1.0.6-x64-portable.zip` | libmpv is bundled |
-| Windows ARM64 | `JellyfinKattri-1.0.6-arm64.msi`, `JellyfinKattri-1.0.6-arm64-portable.zip` | libmpv is bundled |
-| Windows (universal) | `JellyfinKattri-1.0.6-universal.msi` | One installer carries x64 and ARM64 payloads |
-| macOS (universal) | `kattri-1.0.6-macos-universal.dmg`, `JellyfinKattri-1.0.6.pkg` | Universal arm64 + x86_64 app; ad-hoc signed, not notarized |
-| Linux x64 | `kattri_1.0.6-1_amd64.deb`, `kattri-1.0.6-1.x86_64.rpm`, `kattri-1.0.6-linux-x64.AppImage`, `kattri-1.0.6-linux-x64.flatpak`, `JellyfinKattri-1.0.6-linux.run` | The deb/rpm, AppImage, Flatpak and `.run` include libmpv; distro-native dependencies are declared by the deb/rpm |
+| **Windows (x64)** | [Installer (.msi)](https://github.com/Archerkattri/jellyfin-kattri/releases/download/v1.0.6/JellyfinKattri-1.0.6-x64.msi) · [Portable (.zip)](https://github.com/Archerkattri/jellyfin-kattri/releases/download/v1.0.6/JellyfinKattri-1.0.6-x64-portable.zip) | Recommended for most Windows PCs; libmpv bundled |
+| **Windows (ARM64)** | [Installer (.msi)](https://github.com/Archerkattri/jellyfin-kattri/releases/download/v1.0.6/JellyfinKattri-1.0.6-arm64.msi) · [Portable (.zip)](https://github.com/Archerkattri/jellyfin-kattri/releases/download/v1.0.6/JellyfinKattri-1.0.6-arm64-portable.zip) | For Snapdragon / ARM64 Windows PCs; libmpv bundled |
+| **Windows (Universal)** | [Universal Installer (.msi)](https://github.com/Archerkattri/jellyfin-kattri/releases/download/v1.0.6/JellyfinKattri-1.0.6-universal.msi) | Single installer with both x64 and ARM64 payloads |
+| **macOS (Apple Silicon & Intel)** | [Disk Image (.dmg)](https://github.com/Archerkattri/jellyfin-kattri/releases/download/v1.0.6/kattri-1.0.6-macos-universal.dmg) · [Installer (.pkg)](https://github.com/Archerkattri/jellyfin-kattri/releases/download/v1.0.6/JellyfinKattri-1.0.6.pkg) | Universal binary (`arm64` M-series + `x86_64`); ad-hoc signed, not notarized |
+| **Linux (x64)** | [AppImage](https://github.com/Archerkattri/jellyfin-kattri/releases/download/v1.0.6/kattri-1.0.6-linux-x64.AppImage) · [.deb (Debian/Ubuntu)](https://github.com/Archerkattri/jellyfin-kattri/releases/download/v1.0.6/kattri_1.0.6-1_amd64.deb) · [.rpm (Fedora)](https://github.com/Archerkattri/jellyfin-kattri/releases/download/v1.0.6/kattri-1.0.6-1.x86_64.rpm) · [Flatpak](https://github.com/Archerkattri/jellyfin-kattri/releases/download/v1.0.6/kattri-1.0.6-linux-x64.flatpak) · [.run](https://github.com/Archerkattri/jellyfin-kattri/releases/download/v1.0.6/JellyfinKattri-1.0.6-linux.run) | Bundles libmpv; `.deb`/`.rpm` declare distro-native dependencies |
 
 Linux ARM64 has CI build/test coverage but no published release package.
 
@@ -207,6 +212,8 @@ with Xvfb. Loader tracing confirmed initialization of the bundled libmpv and JPE
 this did not exercise clean bundle installation or playback. A Windows x64 portable ZIP built
 from the local debug executable loaded a local clip
 with its bundled libmpv and responded to Pause; this was not an MSI or an audio-output check.
+
+The v1.0.6 Linux x64 `.deb` payload passed `--window-smoke` on Ubuntu 24.04 with an NVIDIA RTX 4060. Its published libmpv fell back to software on a local H.264 clip. A locally rebuilt libmpv with NVIDIA codec support reported `hwdec-current=nvdec-copy` while playing the same clip in a standalone libmpv probe. Kattri also passed `--window-smoke` with the rebuilt library. The published package has not changed.
 
 Not yet validated: visible and audible playback on macOS and Linux, GPU decode across
 hardware, HDR passthrough, long HLS sessions, physical controllers, and screen-reader walks
