@@ -111,6 +111,7 @@ LIBMPV_DYLIB="$("$ROOT/packaging/libmpv/fetch.sh" macos-universal)"
 cp "$LIBMPV_DYLIB" "$APP/Contents/Frameworks/libmpv.2.dylib"
 chmod 644 "$APP/Contents/Frameworks/libmpv.2.dylib"
 install_name_tool -id "@rpath/libmpv.2.dylib" "$APP/Contents/Frameworks/libmpv.2.dylib"
+codesign --force --sign - "$APP/Contents/Frameworks/libmpv.2.dylib"
 cp "$ROOT/packaging/libmpv/NOTICE.txt" "$APP/Contents/Resources/libmpv-NOTICE.txt"
 
 shopt -s nullglob
@@ -194,5 +195,7 @@ $ICON_KEY
 PLIST
 
 plutil -lint "$APP/Contents/Info.plist" >/dev/null
+codesign --force --sign - "$APP/Contents/MacOS/$BINARY_NAME"
+codesign --force --sign - "$APP"
 echo "==> built $APP"
 echo "$APP"
