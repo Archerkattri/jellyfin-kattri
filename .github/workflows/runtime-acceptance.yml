@@ -49,6 +49,14 @@ jobs:
           codesign --force --deep -s - "$APP"
           codesign --verify --deep --strict "$APP"
 
+      - name: Probe bundled libmpv on Apple Silicon
+        run: |
+          set -euo pipefail
+          LIB="dist/macos/Jellyfin Kattri.app/Contents/Frameworks/libmpv.2.dylib"
+          lipo -info "$LIB"
+          otool -L "$LIB"
+          KATTRI_TEST_LIBMPV="$PWD/$LIB" cargo test --locked -p mpv-render-proof --test runtime_probe -- --ignored --nocapture --test-threads=1
+
       - name: Initialize an isolated runner profile and check URL delivery
         env:
           APP_PATH: dist/macos/Jellyfin Kattri.app
@@ -106,6 +114,14 @@ jobs:
           APP='dist/macos/Jellyfin Kattri.app'
           codesign --force --deep -s - "$APP"
           codesign --verify --deep --strict "$APP"
+
+      - name: Probe bundled libmpv on Apple Silicon
+        run: |
+          set -euo pipefail
+          LIB="dist/macos/Jellyfin Kattri.app/Contents/Frameworks/libmpv.2.dylib"
+          lipo -info "$LIB"
+          otool -L "$LIB"
+          KATTRI_TEST_LIBMPV="$PWD/$LIB" cargo test --locked -p mpv-render-proof --test runtime_probe -- --ignored --nocapture --test-threads=1
 
       - name: Record the Intel host architecture
         run: |

@@ -3997,6 +3997,9 @@ fn main() -> Result<(), Box<dyn Error>> {
     };
     let runtime = MpvRuntime::load();
     let runtime_error = runtime.as_ref().err().cloned();
+    if let Some(error) = &runtime_error {
+        report_warning(format!("libmpv runtime unavailable: {error}"));
+    }
     let runtime = runtime.ok();
     let session = runtime.as_ref().map(|runtime| &runtime.session);
     let mut app = HostApp::new(

@@ -1223,6 +1223,7 @@ impl<'session> MpvHost<'session> {
         ) {
             Ok(renderer) => renderer,
             Err(error) => {
+                tracing::warn!("libmpv OpenGL renderer unavailable: {error}");
                 return Self {
                     session: Some(session),
                     renderer: None,
