@@ -1167,9 +1167,18 @@ fn validators_from(response: &reqwest::Response) -> Validators {
     }
 }
 
+fn strip_bytes_range_unit(value: &str) -> Option<&str> {
+    let trimmed = value.trim();
+    let (unit, rest) = trimmed.split_once(' ')?;
+    if !unit.eq_ignore_ascii_case("bytes") {
+        return None;
+    }
+    Some(rest.trim_start())
+}
+
 /// Parses `bytes START-END/TOTAL`. Returns `None` for `*` or malformed values.
 pub fn parse_content_range(value: &str) -> Option<(u64, u64, u64)> {
-    let rest = value.trim().strip_prefix("bytes ")?;
+    let rest = strip_bytes_range_unit(value)?;
     let (range, total) = rest.split_once('/')?;
     let (start, end) = range.split_once('-')?;
     Some((
@@ -1181,7 +1190,7 @@ pub fn parse_content_range(value: &str) -> Option<(u64, u64, u64)> {
 
 /// Parses the total from an unsatisfied range `bytes */TOTAL`.
 pub fn parse_unsatisfied_total(value: &str) -> Option<u64> {
-    let rest = value.trim().strip_prefix("bytes */")?;
+    let rest = strip_bytes_range_unit(value)?.strip_prefix("*/")?;
     rest.trim().parse().ok()
 }
 
@@ -1527,5 +1536,42 @@ mod redirect_tests {
             &original,
             &url("http://media.example/Items/a/Download")
         ));
+    }
+}
+
+#[cfg(test)]
+mod content_range_tests {
+    use super::{parse_content_range, parse_unsatisfied_total};
+
+    #[test]
+    fn parse_content_range_accepts_case_insensitive_bytes_unit() {
+        assert_eq!(parse_content_range("bytes 0-9/10"), Some((0, 9, 10)));
+        assert_eq!(parse_content_range("Bytes 0-9/10"), Some((0, 9, 10)));
+        assert_eq!(parse_content_range("BYTES 5-15/20"), Some((5, 15, 20)));
+        assert_eq!(parse_content_range("  bYtEs  1-2/3  "), Some((1, 2, 3)));
+    }
+
+    #[test]
+    fn parse_content_range_rejects_other_units_and_malformed_values() {
+        assert_eq!(parse_content_range("kilobytes 0-9/10"), None);
+        assert_eq!(parse_content_range("bytes */10"), None);
+        assert_eq!(parse_content_range("bytes 0-9/*"), None);
+        assert_eq!(parse_content_range("bytes0-9/10"), None);
+    }
+
+    #[test]
+    fn parse_unsatisfied_total_accepts_case_insensitive_bytes_unit() {
+        assert_eq!(parse_unsatisfied_total("bytes */10"), Some(10));
+        assert_eq!(parse_unsatisfied_total("Bytes */10"), Some(10));
+        assert_eq!(parse_unsatisfied_total("BYTES */42"), Some(42));
+        assert_eq!(parse_unsatisfied_total("  bYtEs  */7  "), Some(7));
+    }
+
+    #[test]
+    fn parse_unsatisfied_total_rejects_other_units_and_malformed_values() {
+        assert_eq!(parse_unsatisfied_total("kilobytes */10"), None);
+        assert_eq!(parse_unsatisfied_total("bytes 0-9/10"), None);
+        assert_eq!(parse_unsatisfied_total("bytes */*"), None);
+        assert_eq!(parse_unsatisfied_total("bytes*/10"), None);
     }
 }
