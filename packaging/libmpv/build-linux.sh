@@ -184,6 +184,12 @@ cp "$WORK/libdisplay-info/LICENSE" "$STAGE/$NAME/LICENSE.libdisplay-info.MIT"
   readelf -d "$STAGE/$NAME/libmpv.so.2" | grep NEEDED
   echo "--- FFmpeg configuration"
   grep -E '^#define (FFMPEG_CONFIGURATION|FFMPEG_LICENSE)' "$WORK/ffmpeg/config.h"
+  # Packages already include BUILD-INFO.txt alongside the library.
+  echo "--- nv-codec-headers copyright and license notices"
+  for header in dynlink_cuda.h dynlink_cuviddec.h dynlink_loader.h dynlink_nvcuvid.h nvEncodeAPI.h; do
+    echo "$header"
+    awk '{ print } /^[[:space:]]*\*\// { exit }' "$WORK/nv-codec-headers/include/ffnvcodec/$header"
+  done
 } > "$STAGE/$NAME/BUILD-INFO.txt"
 tar -C "$STAGE" --sort=name --owner=0 --group=0 --numeric-owner --mtime='2026-01-01 00:00:00Z' \
   -cf - "$NAME" | gzip -9n > "$OUT/$NAME.tar.gz"

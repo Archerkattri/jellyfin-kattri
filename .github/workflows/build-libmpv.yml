@@ -131,6 +131,6 @@ jobs:
             echo '```'
           } | tee -a "$GITHUB_STEP_SUMMARY"
           gh release create "$TAG" assets/*.tar.gz assets/*.sha256 \
-            --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" \
+            --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" --latest=false \
             --title "libmpv build $TAG" \
             --notes "LGPL libmpv for Linux x64 and macOS universal, built by .github/workflows/build-libmpv.yml from the sources pinned in packaging/libmpv/build-linux.sh and build-macos.sh. Each archive carries its license texts and BUILD-INFO.txt."
