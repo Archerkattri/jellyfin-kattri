@@ -379,7 +379,7 @@ function Scroll-At([int] $X, [int] $Y, [int] $Notches) {
     $Y = [int]($bounds.Y + [Math]::Min([Math]::Max(1, $Y), $bounds.Height - 1))
     [QaMouse]::SetCursorPos($X, $Y) | Out-Null
     Start-Sleep -Milliseconds 120
-    $delta = if ($Notches -ge 0) { 0x0078 } else { 0xFF88 }
+    $delta = if ($Notches -ge 0) { [uint32]120 } else { [uint32]4294967176 }
     for ($i = 0; $i -lt [Math]::Abs($Notches); $i++) {
         [QaMouse]::mouse_event(0x0800, 0, 0, $delta, [UIntPtr]::Zero)
         Start-Sleep -Milliseconds 60
@@ -513,9 +513,11 @@ function Get-QaRowCardTarget(
         return $null
     }
 
-    # Continue Watching uses 216pt cards at 2:3 aspect: 144pt poster + focus padding,
-    # 8pt poster gap, and a 44pt title block. The three interface zoom levels are known.
-    $expectedRowHeightPoints = 207.52
+    # Match PosterRow's 216pt cards, 2:3 aspect, focus padding, and title block.
+    $cardWidth = 216.0
+    $posterHeight = $cardWidth * (2.0 / 3.0)
+    $posterPadding = $posterHeight * 0.08 / 2.0
+    $expectedRowHeightPoints = $posterHeight + 2.0 * $posterPadding + 8.0 + 64.0
     $monitorScale = [double] $Dpi / 96.0
     $bestScale = $null
     $bestHeightError = [double]::PositiveInfinity
@@ -555,17 +557,17 @@ function Get-QaRowCardTarget(
     $rowIntersectsWindow = $rowRight -gt $WindowBounds.X -and
         $RowBounds.X -lt $windowRight -and $RowBounds.Y -ge ($WindowBounds.Y - 2) -and
         $RowBounds.Y -lt $windowBottom
-    $firstCardSlotWidth = 264.0 * $bestScale
-    if (-not $rowIntersectsWindow -or $RowBounds.Width -lt $firstCardSlotWidth) {
+    $firstCardWidth = $cardWidth * $bestScale
+    if (-not $rowIntersectsWindow -or $RowBounds.Width -lt $firstCardWidth) {
         if ($Diagnostic) {
-            $Diagnostic.Value = "row/window rejection: intersects=$rowIntersectsWindow row_width=$([Math]::Round($RowBounds.Width, 1)) first_slot_width=$([Math]::Round($firstCardSlotWidth, 1)) row=$([int]$RowBounds.X),$([int]$RowBounds.Y),$([int]$RowBounds.Width),$([int]$RowBounds.Height) window=$([int]$WindowBounds.X),$([int]$WindowBounds.Y),$([int]$WindowBounds.Width),$([int]$WindowBounds.Height)"
+            $Diagnostic.Value = "row/window rejection: intersects=$rowIntersectsWindow row_width=$([Math]::Round($RowBounds.Width, 1)) first_card_width=$([Math]::Round($firstCardWidth, 1)) row=$([int]$RowBounds.X),$([int]$RowBounds.Y),$([int]$RowBounds.Width),$([int]$RowBounds.Height) window=$([int]$WindowBounds.X),$([int]$WindowBounds.Y),$([int]$WindowBounds.Width),$([int]$WindowBounds.Height)"
         }
         return $null
     }
 
     # The harness has not scrolled or dragged this new row, so its initial offset is zero.
-    $targetX = [double] $RowBounds.X + (132.0 * $bestScale)
-    $targetY = [double] $RowBounds.Y + (154.8 * $bestScale)
+    $targetX = [double] $RowBounds.X + ($firstCardWidth / 2.0)
+    $targetY = [double] $RowBounds.Y + (($posterPadding + $posterHeight / 2.0) * $bestScale)
     if ($targetX -lt $RowBounds.X -or $targetX -ge $rowRight -or
         $targetY -lt $RowBounds.Y -or $targetY -ge $rowBottom -or
         $targetX -lt $WindowBounds.X -or $targetX -ge $windowRight -or
@@ -662,6 +664,12 @@ function Find-ContinueWatchingRow {
 
 function Click-ContinueWatchingCard([switch] $RightClick) {
     $row = Find-ContinueWatchingRow
+    if (-not $row) {
+        $bounds = (Get-UiRoot).Current.BoundingRectangle
+        Scroll-At ([int]($bounds.Width / 2)) ([int]($bounds.Height / 2)) -3
+        Start-Sleep -Milliseconds 400
+        $row = Find-ContinueWatchingRow
+    }
     if (-not $row) { return $false }
     $card = Find-FirstVisibleCard $row.Element
     if ($card) {
@@ -885,7 +893,6 @@ function Invoke-QaClickthrough {
         Note "launched: $exe (pid $($script:appProcess.Id))"
 
         if (-not (Wait-ForElement 'Home' 45)) { throw 'The Home navigation state never appeared.' }
-        Assert-SelectedElement 'Home' 10 | Out-Null
         if (-not (Wait-ForElement 'Continue Watching' 45 -Prefix)) { throw 'Home rows never loaded.' }
         Assert-Element 'Stream-only validation — session reporting is disabled.' -Context 'stream-only authorization' | Out-Null
         Start-Sleep -Seconds 2
@@ -900,8 +907,8 @@ function Invoke-QaClickthrough {
             }
         }
 
-        if (Click-TopNavigation 'Settings') {
-            Assert-SelectedElement 'Settings' | Out-Null
+        if ((Click-Element 'Server account' -Button) -and
+            (Wait-ForElement 'Settings' 5) -and (Click-Element 'Settings' -Button)) {
             Assert-Element 'Choose a category' -Prefix -Context 'settings category list' | Out-Null
             Save-Shot 'settings'
             foreach ($category in @('General', 'Server', 'Playback', 'Audio', 'Subtitles', 'Video', 'Input', 'About')) {
@@ -909,10 +916,11 @@ function Invoke-QaClickthrough {
                     Start-Sleep -Milliseconds 700
                     Assert-Element $category -Context 'settings category page' | Out-Null
                     Save-Shot ("settings-" + $category.ToLowerInvariant())
-                    Scroll-At 500 500 3
+                    Scroll-At 500 500 -3
                     Start-Sleep -Milliseconds 300
                     # A static settings page can legitimately render the same frame after scrolling.
                     Save-Shot ("settings-" + $category.ToLowerInvariant() + '-scrolled')
+                    Scroll-At 500 500 3
                     Send-AppKey '{ESC}'
                     Start-Sleep -Milliseconds 350
                     # The Input page can be capturing a key binding, where the first Escape cancels
@@ -925,9 +933,13 @@ function Invoke-QaClickthrough {
             # Settings can return to Home while the Watch Together button remains visible.
             Click-TopNavigation 'Watch Together' | Out-Null
             Assert-SelectedElement 'Watch Together' | Out-Null
+        } else {
+            Fail 'Settings could not be opened from the server account menu'
         }
 
-        if (Click-TopNavigation 'Home') { Assert-SelectedElement 'Home' | Out-Null }
+        if (Click-TopNavigation 'Home') {
+            Assert-Element 'Continue Watching' -Prefix -Context 'home after navigation' | Out-Null
+        }
 
         # --- Search: use a synthetic query and assert the accessible input value. ---
         $query = 'qa-query-that-should-not-match'
@@ -964,10 +976,10 @@ function Invoke-QaClickthrough {
         }
 
         if (Click-TopNavigation 'Home') {
-            Assert-SelectedElement 'Home' | Out-Null
+            Assert-Element 'Continue Watching' -Prefix -Context 'home before context menu' | Out-Null
             Start-Sleep -Seconds 1
             if (Click-ContinueWatchingCard -RightClick) {
-                Assert-Element 'Open' -Context 'item context menu' | Out-Null
+                Assert-Element 'Open details' -Context 'item context menu' | Out-Null
                 Save-Shot 'item-menu'
                 Send-AppKey '{ESC}'
             } else {

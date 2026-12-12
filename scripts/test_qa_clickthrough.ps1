@@ -199,7 +199,7 @@ Assert-Test (-not (Test-UiNameMatch 'Playlists' 'Play' -Prefix)) `
     'prefix selector rejects a different longer control name'
 
 $qaWindowBounds = [pscustomobject]@{ X = 0; Y = 0; Width = 1920; Height = 1080; Right = 1920; Bottom = 1080 }
-$qaClippedRowBounds = [pscustomobject]@{ X = 0; Y = 818; Width = 1920; Height = 311 }
+$qaClippedRowBounds = [pscustomobject]@{ X = 0; Y = 818; Width = 1920; Height = 341 }
 $qaClippedTarget = Get-QaRowCardTarget 'Continue Watching, 7 items, focused item' `
     $qaClippedRowBounds $qaWindowBounds 144
 Assert-Test ($null -ne $qaClippedTarget) `
@@ -207,13 +207,13 @@ Assert-Test ($null -ne $qaClippedTarget) `
 if ($qaClippedTarget) {
     Assert-Test ($qaClippedTarget.Confidence -ge 90) `
         'poster row click target retains the required confidence'
-    Assert-Test ($qaClippedTarget.X -eq 198 -and $qaClippedTarget.Y -eq 1050) `
+    Assert-Test ($qaClippedTarget.X -eq 162 -and $qaClippedTarget.Y -eq 935) `
         'poster click target uses the visible first poster center'
 }
-$qaVisibleRowBounds = [pscustomobject]@{ X = 0; Y = 400; Width = 1920; Height = 311 }
+$qaVisibleRowBounds = [pscustomobject]@{ X = 0; Y = 400; Width = 1920; Height = 341 }
 $qaVisibleTarget = Get-QaRowCardTarget 'Continue Watching, 7 items' `
     $qaVisibleRowBounds $qaWindowBounds 144
-Assert-Test ($null -ne $qaVisibleTarget -and $qaVisibleTarget.Y -eq 632) `
+Assert-Test ($null -ne $qaVisibleTarget -and $qaVisibleTarget.Y -eq 517) `
     'poster geometry handles a fully visible row'
 $qaBadDpiDiagnostic = ''
 $qaBadDpiTarget = Get-QaRowCardTarget 'Continue Watching, 7 items' `

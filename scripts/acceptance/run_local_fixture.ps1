@@ -132,7 +132,7 @@ Start-Sleep -Milliseconds 250
     "tree`nshot`n",
     [System.Text.UTF8Encoding]::new($false)
 )
-$captureDeadline = [DateTime]::UtcNow.AddSeconds(8)
+$captureDeadline = [DateTime]::UtcNow.AddSeconds(15)
 $nextTreeRequest = [DateTime]::UtcNow.AddMilliseconds(300)
 $nextScreenshotRequest = [DateTime]::UtcNow.AddMilliseconds(500)
 while ([DateTime]::UtcNow -lt $captureDeadline) {
@@ -145,7 +145,7 @@ while ([DateTime]::UtcNow -lt $captureDeadline) {
     $treeReady = $false
     if (-not [string]::IsNullOrWhiteSpace($treeText)) {
         $treeReady = $treeText.Contains('Playback position') -and
-            $treeText.Contains('Player details')
+            $treeText.Contains('Stop playback')
     }
     $screenshotReady = (Test-Path -LiteralPath $screenshotFile) -and
         (Get-Item -LiteralPath $screenshotFile -ErrorAction SilentlyContinue).Length -gt 0

@@ -847,6 +847,9 @@ fn topbar(ui: &mut egui::Ui, app: &mut KattriApp, colors: Palette) -> TopbarTabs
                 let pill_w = (24.0 + 8.0 + label_galley.size().x + 22.0).max(88.0);
                 let (pill_rect, pill_resp) =
                     ui.allocate_exact_size(egui::vec2(pill_w, 36.0), egui::Sense::click());
+                pill_resp.widget_info(|| {
+                    egui::WidgetInfo::labeled(egui::Role::Button, true, ui_text(ids::ACCOUNT_TITLE))
+                });
                 let pill_fill = if pill_resp.hovered() {
                     colors.raised.gamma_multiply(1.2)
                 } else {
@@ -6865,7 +6868,9 @@ mod accessible_name_tests {
                 .2;
             let tabs: Vec<_> = nodes
                 .iter()
-                .filter(|(role, label, _)| *role == Role::Button && !label.contains('▾'))
+                .filter(|(role, label, _)| {
+                    *role == Role::Button && label != ui_text(ids::ACCOUNT_TITLE)
+                })
                 .collect();
             assert!(!tabs.is_empty(), "no tabs at {width}");
             for (_, label, rect) in &tabs {
@@ -6874,6 +6879,14 @@ mod accessible_name_tests {
                     "{label} overlaps search at {width}: {rect:?} vs {search:?}"
                 );
             }
+            let account = nodes
+                .iter()
+                .find(|(role, label, _)| {
+                    *role == Role::Button && label == ui_text(ids::ACCOUNT_TITLE)
+                })
+                .expect("server account menu button")
+                .2;
+            assert!(account.left() >= search.right() && account.right() <= width);
             let more = nodes
                 .iter()
                 .any(|(_, label, _)| label.starts_with(ui_text(ids::SHELL_NAV_MORE)));
