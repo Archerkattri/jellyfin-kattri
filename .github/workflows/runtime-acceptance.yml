@@ -198,6 +198,9 @@ jobs:
           CARGO_BUILD_JOBS: 2
         run: cargo build --locked -j 2 -p egui-gl-host-proof --bin jellyfin-kattri
 
+      - name: Fetch dependencies for the offline runtime profile helper
+        run: cargo fetch --locked --manifest-path scripts/runtime-ci/profile_tool/Cargo.toml
+
       - name: Launch the package and capture a synthetic video frame
         run: |
           set -euo pipefail

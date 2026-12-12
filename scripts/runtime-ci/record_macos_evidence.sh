@@ -20,7 +20,11 @@ repo_root="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
 app_path="$(cd "$(dirname "$APP_PATH")" && pwd)/$(basename "$APP_PATH")"
 executable="$app_path/Contents/MacOS/jellyfin-kattri"
 libmpv="$app_path/Contents/Frameworks/libmpv.2.dylib"
-evidence_dir="$repo_root/runtime-evidence/macos"
+case "$(uname -m)" in
+  arm64) evidence_dir="$repo_root/runtime-evidence/macos" ;;
+  x86_64) evidence_dir="$repo_root/runtime-evidence/macos-intel" ;;
+  *) echo "unsupported macOS runner architecture" >&2; exit 2 ;;
+esac
 profiles_dir="$HOME/Library/Application Support/org.Jellyfin.Kattri/profiles"
 profile_index="$profiles_dir/index.toml"
 
