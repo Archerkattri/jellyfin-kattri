@@ -120,8 +120,8 @@ modules:
       - install -m644 LICENSE.* BUILD-INFO.txt /app/share/licenses/libmpv/
     sources:
       - type: archive
-        url: https://github.com/Archerkattri/jellyfin-kattri/releases/download/libmpv-v0.41.0-abe7469/kattri-libmpv-linux-x64-v0.41.0.tar.gz
-        sha256: cc4217e1caf6d1c1d99285e375a4ea598313a0a183b93ba0deb9032773f12fb0
+        url: https://github.com/Archerkattri/jellyfin-kattri/releases/download/libmpv-v0.41.0-linux-nvdec-20261212/kattri-libmpv-linux-x64-v0.41.0.tar.gz
+        sha256: 5767cbb42f9d63dbe807fa61535d4b549cf6d0793c9ccd721ffe34cb2039f09b
 
   # Keep the version equal to rust-toolchain.toml.
   - name: rust

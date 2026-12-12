@@ -14,9 +14,10 @@ distribution as applicable to that build. This short notice does not replace
 those upstream materials. Packaging and license-compliance acceptance remain
 incomplete; a pinned archive alone is not a validated release.
 
-macOS universal and Linux x64 also pin their archives in
-packaging/libmpv/manifest.toml, from the same libmpv v0.41.0 release. Those
-builds use --disable-gpl --disable-version3 and are licensed under
+macOS universal and Linux x64 pin their libmpv v0.41.0 archives in
+packaging/libmpv/manifest.toml. The Linux archive also enables FFmpeg NVDEC
+and records the NVIDIA header notices in BUILD-INFO.txt. Both builds use
+--disable-gpl --disable-version3 and are licensed under
 LGPL-2.1-or-later, unlike the Windows archive above. Fetch scripts refuse
 unpinned platform entries. Local diagnostic runtimes are not part of the
 packaging manifest and must not be substituted for the selected build.
