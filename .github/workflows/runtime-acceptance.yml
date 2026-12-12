@@ -42,11 +42,10 @@ jobs:
           CARGO_PACKAGE=egui-gl-host-proof BINARY_NAME=jellyfin-kattri \
             packaging/macos/build-app.sh "$VERSION"
 
-      - name: Ad-hoc sign and verify the local bundle
+      - name: Verify the local bundle signature
         run: |
           set -euo pipefail
           APP='dist/macos/Jellyfin Kattri.app'
-          codesign --force --deep -s - "$APP"
           codesign --verify --deep --strict "$APP"
 
       - name: Probe bundled libmpv on Apple Silicon
@@ -108,14 +107,13 @@ jobs:
           CARGO_PACKAGE=egui-gl-host-proof BINARY_NAME=jellyfin-kattri \
             packaging/macos/build-app.sh "$VERSION"
 
-      - name: Ad-hoc sign and verify the local bundle
+      - name: Verify the local bundle signature
         run: |
           set -euo pipefail
           APP='dist/macos/Jellyfin Kattri.app'
-          codesign --force --deep -s - "$APP"
           codesign --verify --deep --strict "$APP"
 
-      - name: Probe bundled libmpv on Apple Silicon
+      - name: Probe bundled libmpv on Intel
         run: |
           set -euo pipefail
           LIB="dist/macos/Jellyfin Kattri.app/Contents/Frameworks/libmpv.2.dylib"
