@@ -1,3 +1,10 @@
+kattri (1.0.6-1) unstable; urgency=medium
+
+  * Improve home shelves, artwork caching, and episode navigation.
+  * Fix playback quality persistence and video resizing.
+
+ -- Kattri maintainers <maintainers@kattri.invalid>  Fri, 04 Dec 2026 03:18:23 +0000
+
 kattri (1.0.3-1) unstable; urgency=medium
 
   * Local playlist management for the running profile, stored as item IDs only.
