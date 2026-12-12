@@ -26,6 +26,9 @@ set -euo pipefail
 
 FFMPEG_TAG="n9.0.2"
 FFMPEG_COMMIT="946fcce07b6dcd0331c8cc609192aeff5e1924f8"
+# CUDA 12.1 headers keep the Linux driver floor below the tested 535 series.
+FFNVCODEC_TAG="n12.1.14.0"
+FFNVCODEC_COMMIT="1889e62e2d35ff7aa9baca2bceb14f053785e6f1"
 PLACEBO_TAG="v7.360.1"
 PLACEBO_COMMIT="cee9b076f2c63104ccfd497fa79c39a867293ec4"
 DAV1D_TAG="1.5.4"
@@ -78,8 +81,10 @@ mark_done dav1d
 fi
 
 echo "==> FFmpeg $FFMPEG_TAG (LGPL, static)"
-if ! stage_done ffmpeg; then
-rm -rf "$WORK/ffmpeg"
+if ! stage_done ffmpeg-nvdec; then
+rm -rf "$WORK/ffmpeg" "$WORK/nv-codec-headers"
+clone https://github.com/FFmpeg/nv-codec-headers "$FFNVCODEC_TAG" "$FFNVCODEC_COMMIT" "$WORK/nv-codec-headers"
+make -C "$WORK/nv-codec-headers" PREFIX="$PREFIX" install
 clone https://github.com/FFmpeg/FFmpeg "$FFMPEG_TAG" "$FFMPEG_COMMIT" "$WORK/ffmpeg"
 (
   cd "$WORK/ffmpeg"
@@ -88,12 +93,16 @@ clone https://github.com/FFmpeg/FFmpeg "$FFMPEG_TAG" "$FFMPEG_COMMIT" "$WORK/ffm
     --disable-programs --disable-doc --disable-debug \
     --disable-shared --enable-static --enable-pic \
     --disable-autodetect \
-    --enable-zlib --enable-vaapi --enable-libdav1d \
+    --enable-zlib --enable-vaapi --enable-libdav1d --enable-ffnvcodec --enable-nvdec \
     --disable-network --disable-encoders --disable-muxers
   make -j"$JOBS"
   make install
 )
-mark_done ffmpeg
+mark_done ffmpeg-nvdec
+fi
+if ! grep -qx '#define CONFIG_H264_NVDEC_HWACCEL 1' "$WORK/ffmpeg/config_components.h"; then
+  echo "error: FFmpeg did not enable H.264 NVDEC" >&2
+  exit 1
 fi
 if ! grep -q 'define FFMPEG_LICENSE "LGPL version 2.1 or later"' "$WORK/ffmpeg/config.h"; then
   echo "error: FFmpeg did not configure as LGPL 2.1 or later" >&2
@@ -166,6 +175,7 @@ cp "$WORK/libdisplay-info/LICENSE" "$STAGE/$NAME/LICENSE.libdisplay-info.MIT"
 {
   echo "mpv $MPV_TAG ($MPV_COMMIT) -Dgpl=false"
   echo "FFmpeg $FFMPEG_TAG ($FFMPEG_COMMIT) LGPL 2.1 or later, static"
+  echo "nv-codec-headers $FFNVCODEC_TAG ($FFNVCODEC_COMMIT) headers"
   echo "libplacebo $PLACEBO_TAG ($PLACEBO_COMMIT) static"
   echo "dav1d $DAV1D_TAG ($DAV1D_COMMIT) static"
   echo "libdisplay-info $DISPLAYINFO_TAG ($DISPLAYINFO_COMMIT) static"
