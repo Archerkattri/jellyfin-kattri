@@ -4,6 +4,15 @@ name: Runtime acceptance (macOS and Linux, manual)
 
 on:
   workflow_dispatch:
+    inputs:
+      platform:
+        description: Platform to verify
+        type: choice
+        options:
+          - all
+          - macos
+          - linux
+        default: all
 
 permissions:
   contents: read
@@ -12,11 +21,12 @@ env:
   CARGO_BUILD_JOBS: 2
 
 concurrency:
-  group: runtime-acceptance-${{ github.ref }}
+  group: runtime-acceptance-${{ github.ref }}-${{ inputs.platform }}
   cancel-in-progress: true
 
 jobs:
   macos:
+    if: inputs.platform != 'linux'
     name: macOS bundle and URL delivery
     runs-on: macos-15
     timeout-minutes: 120
@@ -82,6 +92,7 @@ jobs:
           retention-days: 7
 
   macos_intel:
+    if: inputs.platform != 'linux'
     name: macOS Intel launch and URL delivery
     runs-on: macos-15-intel
     timeout-minutes: 120
@@ -156,6 +167,7 @@ jobs:
           retention-days: 7
 
   linux:
+    if: inputs.platform != 'macos'
     name: Linux AppImage and software-frame acceptance
     runs-on: ubuntu-22.04
     timeout-minutes: 120
