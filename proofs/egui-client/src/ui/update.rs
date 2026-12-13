@@ -102,11 +102,17 @@ pub(crate) fn show(ui: &mut Ui, app: &mut KattriApp) {
                 crate::worker::release_check::RELEASE_PAGE_URL,
             );
         }
-        ReleaseCheckStatus::Newer { version } => {
+        ReleaseCheckStatus::Newer {
+            version,
+            download_url,
+        } => {
             ui.label(ui_text_args(
                 ids::RELEASE_CHECK_NEWER,
                 &[("version", version)],
             ));
+            if let Some(url) = download_url {
+                ui.hyperlink_to(ui_text(ids::RELEASE_CHECK_DOWNLOAD_LINK), url);
+            }
             ui.hyperlink_to(
                 ui_text(ids::RELEASE_CHECK_OFFICIAL_LINK),
                 crate::worker::release_check::RELEASE_PAGE_URL,

@@ -130,6 +130,7 @@ pub(crate) enum ReleaseCheckStatus {
     },
     Newer {
         version: String,
+        download_url: Option<String>,
     },
     Failed {
         error: crate::worker::release_check::ReleaseCheckError,
@@ -160,11 +161,13 @@ impl UpdateState {
                     version: latest_version,
                 }
             }
-            Ok(crate::worker::release_check::ReleaseCheckResult::Newer { latest_version }) => {
-                ReleaseCheckStatus::Newer {
-                    version: latest_version,
-                }
-            }
+            Ok(crate::worker::release_check::ReleaseCheckResult::Newer {
+                latest_version,
+                download_url,
+            }) => ReleaseCheckStatus::Newer {
+                version: latest_version,
+                download_url,
+            },
             Err(error) => ReleaseCheckStatus::Failed { error },
         };
     }
@@ -481,6 +484,7 @@ mod tests {
             first,
             Ok(crate::worker::release_check::ReleaseCheckResult::Newer {
                 latest_version: "9.0.0".into(),
+                download_url: None,
             }),
         );
         assert_eq!(state.release_check, super::ReleaseCheckStatus::Checking);

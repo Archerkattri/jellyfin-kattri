@@ -437,6 +437,7 @@ pub const PLAYLISTS_LIMIT_OMITTED: &str = "playlists.limit.omitted";
 pub const UPDATE_BUTTON_ROLL_BACK: &str = "update.button.roll_back";
 pub const RELEASE_CHECK_BUTTON: &str = "release_check.button.check";
 pub const RELEASE_CHECK_OFFICIAL_LINK: &str = "release_check.link.official";
+pub const RELEASE_CHECK_DOWNLOAD_LINK: &str = "release_check.link.download";
 pub const RELEASE_CHECK_HELP: &str = "release_check.help.informational";
 pub const RELEASE_CHECK_CURRENT: &str = "release_check.status.current";
 pub const RELEASE_CHECK_NEWER: &str = "release_check.status.newer";
@@ -1512,6 +1513,7 @@ pub const ALL: &[&str] = &[
     UPDATE_BUTTON_ROLL_BACK,
     RELEASE_CHECK_BUTTON,
     RELEASE_CHECK_OFFICIAL_LINK,
+    RELEASE_CHECK_DOWNLOAD_LINK,
     RELEASE_CHECK_HELP,
     RELEASE_CHECK_CURRENT,
     RELEASE_CHECK_NEWER,
