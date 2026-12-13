@@ -191,6 +191,8 @@ impl Default for Settings {
 #[serde(default)]
 pub struct GeneralSettings {
     pub reduce_motion: bool,
+    /// Display brand in the window title and top bar (`jetfin` by default; `jellyfin` optional).
+    pub brand_display: BrandDisplay,
     /// UI color scheme. Missing keys in older settings documents use Jellyfin Dark.
     pub theme_preset: ThemePreset,
     /// Apply the optional RGB overrides below to this profile's theme.
@@ -247,6 +249,7 @@ impl Default for GeneralSettings {
     fn default() -> Self {
         Self {
             reduce_motion: true,
+            brand_display: BrandDisplay::default(),
             theme_preset: ThemePreset::default(),
             custom_theme_enabled: false,
             custom_accent: None,
@@ -299,6 +302,15 @@ impl GeneralSettings {
         );
         changed
     }
+}
+
+/// Display brand shown in the window title and shell header.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum BrandDisplay {
+    #[default]
+    Jetfin,
+    Jellyfin,
 }
 
 /// Persisted color scheme for the client interface.

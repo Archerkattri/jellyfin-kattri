@@ -174,6 +174,7 @@ fn preserve_unknown_fields(table: &mut toml::Table) {
             "general",
             &[
                 "reduce_motion",
+                "brand_display",
                 "theme_preset",
                 "custom_theme_enabled",
                 "custom_accent",

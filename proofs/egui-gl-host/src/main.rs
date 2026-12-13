@@ -158,6 +158,7 @@ struct GlHost<'session> {
     geometry_save: window_hooks::SaveDebounce,
     // Requested state is cached to avoid sending redundant window-level hints every frame.
     window_level_topmost: bool,
+    last_brand_display: kattri_settings::BrandDisplay,
     /// Last time pointer or keyboard activity arrived, for the fullscreen cursor timer.
     cursor_idle_since: Instant,
     cursor_hidden: bool,
@@ -294,6 +295,13 @@ fn dispatch_playback_event(
     }
 }
 
+fn brand_window_title(brand: kattri_settings::BrandDisplay) -> &'static str {
+    match brand {
+        kattri_settings::BrandDisplay::Jetfin => "Jetfin",
+        kattri_settings::BrandDisplay::Jellyfin => "Jellyfin",
+    }
+}
+
 impl<'session> GlHost<'session> {
     fn new(
         event_loop: &ActiveEventLoop,
@@ -305,7 +313,7 @@ impl<'session> GlHost<'session> {
         launch_intent: Option<DeepLinkIntent>,
     ) -> Result<Self, Box<dyn Error>> {
         let window_attributes = WindowAttributes::default()
-            .with_title("Jellyfin Kattri")
+            .with_title("Jetfin")
             .with_inner_size(LogicalSize::new(1180.0, 760.0))
             .with_window_icon(window_icon())
             .with_visible(false);
@@ -447,6 +455,8 @@ impl<'session> GlHost<'session> {
         window_hooks::restore_at_startup(&window, event_loop, saved_window.as_ref());
         let window_level_topmost = kattri_app.window_settings().always_on_top;
         window_hooks::apply_window_level(&window, window_level_topmost);
+        let last_brand_display = kattri_app.brand_display();
+        window.set_title(brand_window_title(last_brand_display));
         // The restore may change the inner size after the surface was created. Resize it to match.
         let physical_size = window.inner_size();
         let (width, height) = nonzero_size(physical_size);
@@ -500,6 +510,7 @@ impl<'session> GlHost<'session> {
             display_switch: display_switch::DisplaySwitch::new(),
             geometry_save: window_hooks::SaveDebounce::new(window_hooks::SAVE_DEBOUNCE),
             window_level_topmost,
+            last_brand_display,
             cursor_idle_since: osd_clock,
             cursor_hidden: false,
             window_focused: true,
@@ -548,6 +559,14 @@ impl<'session> GlHost<'session> {
         if requested != self.window_level_topmost {
             window_hooks::apply_window_level(&self.window, requested);
             self.window_level_topmost = requested;
+        }
+    }
+
+    fn sync_window_title(&mut self) {
+        let brand = self.kattri_app.brand_display();
+        if brand != self.last_brand_display {
+            self.window.set_title(brand_window_title(brand));
+            self.last_brand_display = brand;
         }
     }
 
@@ -881,6 +900,7 @@ impl<'session> GlHost<'session> {
                     self.kattri_app.toggle_always_on_top();
                     let enabled = self.kattri_app.window_settings().always_on_top;
                     self.sync_window_level();
+                    self.sync_window_title();
                     self.set_shell_notice(if enabled {
                         "Always on top: On".to_owned()
                     } else {
@@ -1634,6 +1654,7 @@ impl<'session> GlHost<'session> {
             }
         }
         self.sync_window_level();
+        self.sync_window_title();
         // Track choices the viewer made this frame go to the per-series memory (M2-10).
         for (series_id, event) in self.mpv.take_track_memory_events() {
             let series = series_id.as_deref();
@@ -3926,7 +3947,7 @@ fn run_window_smoke() -> Result<(), Box<dyn Error>> {
                 return;
             }
             let attributes = Window::default_attributes()
-                .with_title("Jellyfin Kattri")
+                .with_title("Jetfin")
                 .with_inner_size(LogicalSize::new(640.0, 360.0))
                 .with_visible(true);
             match event_loop.create_window(attributes) {

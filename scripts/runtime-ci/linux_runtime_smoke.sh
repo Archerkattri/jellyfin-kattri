@@ -85,7 +85,7 @@ app_pid=""
 
 cleanup() {
   if [[ -n "$app_pid" ]] && kill -0 "$app_pid" 2>/dev/null; then
-    window_id="$(xdotool search --onlyvisible --name '^Jellyfin Kattri$' 2>/dev/null | head -n 1 || true)"
+    window_id="$(xdotool search --onlyvisible --name '^(Jetfin|Jellyfin|Jellyfin Kattri)$' 2>/dev/null | head -n 1 || true)"
     if [[ -n "$window_id" ]]; then
       wmctrl -i -c "$(printf '0x%x' "$window_id")" >/dev/null 2>&1 || true
     fi
@@ -132,7 +132,7 @@ for _ in $(seq 1 60); do
     tail -n 50 "$frame_loader_log" >&2 || true
     exit 1
   fi
-  window_id="$(xdotool search --onlyvisible --name '^Jellyfin Kattri$' 2>/dev/null | head -n 1 || true)"
+  window_id="$(xdotool search --onlyvisible --name '^(Jetfin|Jellyfin|Jellyfin Kattri)$' 2>/dev/null | head -n 1 || true)"
   [[ -n "$window_id" ]] && break
   sleep 0.5
 done
@@ -201,7 +201,7 @@ if [[ -z "$gl_renderer" ]] || ! grep -Eqi 'llvmpipe|softpipe|swrast' <<< "$gl_re
   exit 1
 fi
 
-window_id="$(xdotool search --onlyvisible --name '^Jellyfin Kattri$' 2>/dev/null | head -n 1 || true)"
+window_id="$(xdotool search --onlyvisible --name '^(Jetfin|Jellyfin|Jellyfin Kattri)$' 2>/dev/null | head -n 1 || true)"
 if [[ -n "$window_id" ]]; then
   wmctrl -i -c "$(printf '0x%x' "$window_id")"
 fi

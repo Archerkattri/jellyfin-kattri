@@ -1,8 +1,8 @@
-"""Generate the Jellyfin Kattri app icons from the Jellyfin jellyfish mark.
+"""Generate the Jetfin app icons from the swept nested-fin mark.
 
-The mark is the official Jellyfin jellyfish geometry, filled with a dark blood-red
-gradient instead of the brand purple-to-blue one. Only the fill changes; the
-outline, the eye-shaped notch and the proportions stay as published.
+The mark is a clean geometric swept fin/wing silhouette with a nested cutout and inner
+crest, filled with a dark crimson-red gradient (#6B070C -> #C41218 -> #FF5A42) while
+staying distinct from the official Jellyfin triangle-in-triangle logo.
 
 Outputs (all committed, so packaging does not need Python):
     packaging/linux/icons/kattri.svg     scalable icon for AppImage, deb, rpm, Flatpak
@@ -12,10 +12,6 @@ Outputs (all committed, so packaging does not need Python):
 
 Regenerate with:  python packaging/icons/build_icons.py
 Requires Pillow (9.3 or newer, for ICNS writing).
-
-The two path strings below are copied verbatim from the official jellyfin.org
-logo (https://jellyfin.org/images/logo.svg, 252x72, gradient #AA5CC3 -> #00A4DC).
-They are drawn in a coordinate space of roughly 76x74 units.
 """
 
 from __future__ import annotations
@@ -28,15 +24,16 @@ from PIL import Image, ImageChops, ImageDraw
 
 ROOT = Path(__file__).resolve().parents[2]
 
-# Body with the notch cut out (even-odd), and the small shape above it.
+# Swept nested-fin body with inner cutout (even-odd), and the inner crest.
 BODY = (
-    "M.98 64.996C-3.695 55.606 26.977.001 36.5.001c9.533 0 40.153 55.713 35.527 64.995"
-    "s-66.368 9.391-71.045 0m12.255-8.148c3.065 6.152 43.518 6.084 46.548 0"
-    " 3.03-6.086-17.033-42.587-23.275-42.587S10.17 50.695 13.234 56.848z"
+    "M156 22C192 22 224 88 222 154C220 206 182 230 118 230C56 230 28 202 34 156"
+    "C42 98 108 22 156 22Z"
+    "M148 76C122 76 82 124 78 158C75 182 92 194 124 194C162 194 180 180 182 150"
+    "C184 114 168 76 148 76Z"
 )
 CREST = (
-    "M24.711 49.158c-1.552-3.116 8.626-21.57 11.788-21.57 3.167.002 13.323 18.488"
-    " 11.788 21.57-1.535 3.081-22.025 3.115-23.577 0z"
+    "M144 114C132 114 114 138 112 154C110 166 118 172 134 172C150 172 158 164 158 150"
+    "C158 134 152 114 144 114Z"
 )
 
 # Dark blood red, top-left to bottom-right, mirroring the brand gradient direction.
@@ -222,13 +219,12 @@ def svg() -> str:
     )
     del polygons
     transform = f"translate({dx:.3f} {dy:.3f}) scale({scale:.6f})"
-    # The gradient runs corner to corner over the scaled mark, in tile space.
-    x1, y1 = left * scale + dx, top * scale + dy
-    x2, y2 = right * scale + dx, bottom * scale + dy
+    # The gradient runs corner to corner over the mark inside the transformed <g> space.
+    x1, y1, x2, y2 = left, top, right, bottom
     start, middle, end = (f"#{r:02X}{g:02X}{b:02X}" for r, g, b in GRADIENT)
     return (
         '<svg xmlns="http://www.w3.org/2000/svg" width="512" height="512" '
-        'viewBox="0 0 512 512" role="img" aria-label="Jellyfin Kattri">\n'
+        'viewBox="0 0 512 512" role="img" aria-label="Jetfin">\n'
         f'  <linearGradient id="blood" gradientUnits="userSpaceOnUse" '
         f'x1="{x1:.2f}" y1="{y1:.2f}" x2="{x2:.2f}" y2="{y2:.2f}">\n'
         f'    <stop offset="0" stop-color="{start}"/>\n'

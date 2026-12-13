@@ -36,12 +36,12 @@ pub use profile::{
     parse_index, to_index_string, validate_profile_name,
 };
 pub use schema::{
-    AspectMode, AudioOutput, AudioSettings, BACKBUFFER_MB_MAX, BackdropPreference, CACHE_MB_MAX,
-    CACHE_MB_MIN, CURRENT_SCHEMA_VERSION, ChannelLayout, DEFAULT_HOME_SECTION_ORDER, DecodeMode,
-    EQUALIZER_BANDS, EQUALIZER_GAIN_LIMIT_DB, GeneralSettings, HOME_SECTION_COLLECTIONS,
-    HOME_SECTION_CONTINUE_WATCHING, HOME_SECTION_LATEST, HOME_SECTION_MY_MEDIA,
-    HOME_SECTION_NEXT_UP, HdrPreference, ImageFormat, InputSettings, InterfaceSize,
-    LOUDNESS_TARGET_LUFS_RANGE, LibraryArtworkSize, LibraryLayout, LogDetail,
+    AspectMode, AudioOutput, AudioSettings, BACKBUFFER_MB_MAX, BackdropPreference, BrandDisplay,
+    CACHE_MB_MAX, CACHE_MB_MIN, CURRENT_SCHEMA_VERSION, ChannelLayout, DEFAULT_HOME_SECTION_ORDER,
+    DecodeMode, EQUALIZER_BANDS, EQUALIZER_GAIN_LIMIT_DB, GeneralSettings,
+    HOME_SECTION_COLLECTIONS, HOME_SECTION_CONTINUE_WATCHING, HOME_SECTION_LATEST,
+    HOME_SECTION_MY_MEDIA, HOME_SECTION_NEXT_UP, HdrPreference, ImageFormat, InputSettings,
+    InterfaceSize, LOUDNESS_TARGET_LUFS_RANGE, LibraryArtworkSize, LibraryLayout, LogDetail,
     MAX_SERIES_LANGUAGE_ENTRIES, MAX_TITLE_STYLE_ENTRIES, MAX_TITLE_STYLE_ITEM_ID_CHARS,
     Passthrough, PlaybackSettings, PluginSettings, READAHEAD_SECS_MAX,
     SCREENSAVER_IDLE_SECONDS_MAX, ScreenshotSettings, SeriesLanguageSetting, Settings,

@@ -89,7 +89,7 @@ for _ in $(seq 1 60); do
     wait "$APP_PID"
     exit 1
   fi
-  WINDOW_ID="$(xdotool search --onlyvisible --name '^Jellyfin Kattri$' 2>/dev/null | head -n 1 || true)"
+  WINDOW_ID="$(xdotool search --onlyvisible --name '^(Jetfin|Jellyfin|Jellyfin Kattri)$' 2>/dev/null | head -n 1 || true)"
   if [[ -n "$WINDOW_ID" ]]; then
     break
   fi
