@@ -112,10 +112,12 @@ clone https://github.com/FFmpeg/FFmpeg "$FFMPEG_TAG" "$FFMPEG_COMMIT" "$WORK/ffm
     --disable-shared --enable-static --enable-pic \
     --disable-autodetect \
     --enable-zlib --enable-videotoolbox --enable-audiotoolbox --enable-libdav1d \
-    --disable-network --disable-encoders --disable-muxers
+    --disable-encoders --disable-muxers
   make -j"$JOBS"
   make install
 )
+grep -qx '#define CONFIG_HTTP_PROTOCOL 1' "$WORK/ffmpeg/config_components.h" \
+  || { echo "error: FFmpeg did not enable HTTP protocol for loopback relay" >&2; exit 1; }
 grep -q 'define FFMPEG_LICENSE "LGPL version 2.1 or later"' "$WORK/ffmpeg/config.h" \
   || { echo "error: FFmpeg did not configure as LGPL 2.1 or later" >&2; exit 1; }
 
@@ -210,9 +212,13 @@ lib.mpv_terminate_destroy.argtypes = [ctypes.c_void_p]
 mpv = lib.mpv_create()
 assert mpv, "mpv_create returned null"
 rc = lib.mpv_initialize(mpv)
-lib.mpv_terminate_destroy(mpv)
 assert rc == 0, f"mpv_initialize failed with {rc}"
-print("mpv_initialize smoke check: ok")
+lib.mpv_get_property_string.argtypes = [ctypes.c_void_p, ctypes.c_char_p]
+lib.mpv_get_property_string.restype = ctypes.c_char_p
+protos = (lib.mpv_get_property_string(mpv, b"protocol-list") or b"").decode()
+lib.mpv_terminate_destroy(mpv)
+assert "http" in protos.split(","), f"http protocol missing from libmpv protocol-list: {protos}"
+print("mpv_initialize + http protocol smoke check: ok")
 PY
 strip -x "$OUT/libmpv.2.dylib"
 

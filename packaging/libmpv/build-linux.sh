@@ -94,10 +94,14 @@ clone https://github.com/FFmpeg/FFmpeg "$FFMPEG_TAG" "$FFMPEG_COMMIT" "$WORK/ffm
     --disable-shared --enable-static --enable-pic \
     --disable-autodetect \
     --enable-zlib --enable-vaapi --enable-libdav1d --enable-ffnvcodec --enable-nvdec \
-    --disable-network --disable-encoders --disable-muxers
+    --disable-encoders --disable-muxers
   make -j"$JOBS"
   make install
 )
+if ! grep -qx '#define CONFIG_HTTP_PROTOCOL 1' "$WORK/ffmpeg/config_components.h"; then
+  echo "error: FFmpeg did not enable HTTP protocol for loopback relay" >&2
+  exit 1
+fi
 mark_done ffmpeg-nvdec
 fi
 if ! grep -qx '#define CONFIG_H264_NVDEC_HWACCEL 1' "$WORK/ffmpeg/config_components.h"; then
