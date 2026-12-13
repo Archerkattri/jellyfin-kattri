@@ -6496,12 +6496,7 @@ impl KattriApp {
         }
         let request_id = self.allocate_request_id();
         if let Some(worker) = self.worker.as_ref() {
-            let _ = worker.send_session_message(
-                request_id,
-                session_id,
-                "Jellyfin Kattri".to_owned(),
-                text,
-            );
+            let _ = worker.send_session_message(request_id, session_id, "Jetfin".to_owned(), text);
         }
     }
 

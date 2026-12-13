@@ -1831,7 +1831,7 @@ mod tests {
                 id: "sess-1".to_owned(),
                 device_id: Some("dev-1".to_owned()),
                 device_name: Some("Living Room TV".to_owned()),
-                client: Some("Jellyfin Kattri".to_owned()),
+                client: Some("Jetfin".to_owned()),
                 application_version: Some("0.7.0".to_owned()),
                 user_name: Some("Ada".to_owned()),
                 last_activity_date: Some("2026-11-27T12:00:00Z".to_owned()),

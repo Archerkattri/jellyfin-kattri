@@ -331,7 +331,7 @@ impl EffectiveMpvProfile {
         };
 
         DeviceProfile {
-            name: Some("Jellyfin Kattri (libmpv)".into()),
+            name: Some("Jetfin (libmpv)".into()),
             // No default cap: the server decides the original quality unless the user
             // explicitly requests a bitrate limit via `with_bitrate_cap`.
             max_streaming_bitrate: None,

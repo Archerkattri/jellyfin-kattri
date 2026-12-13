@@ -61,14 +61,14 @@ fn main() -> eframe::Result {
     let options = eframe::NativeOptions {
         renderer: eframe::Renderer::Glow,
         viewport: eframe::egui::ViewportBuilder::default()
-            .with_title("Jellyfin Kattri")
+            .with_title("Jetfin")
             .with_inner_size([1440.0, 960.0])
             .with_min_inner_size([760.0, 560.0]),
         ..Default::default()
     };
 
     eframe::run_native(
-        "Jellyfin Kattri",
+        "Jetfin",
         options,
         Box::new(move |creation_context| {
             let mut app = app::KattriApp::with_launch_profile(

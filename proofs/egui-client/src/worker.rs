@@ -3328,7 +3328,7 @@ fn build_client(
 ) -> Result<JellyfinClient, String> {
     let mut config = ClientConfig::new(
         server_url,
-        "Jellyfin Kattri",
+        "Jetfin",
         std::env::consts::OS,
         device_id,
         env!("CARGO_PKG_VERSION"),
@@ -10658,10 +10658,7 @@ mod live_tv_worker_tests {
         assert_eq!(captured[0].path, "/Users/AuthenticateByName");
         assert_eq!(captured[1].path, "/LiveStreams/Open");
         assert_eq!(captured[1].body["ItemId"], CHANNEL_ID);
-        assert_eq!(
-            captured[1].body["DeviceProfile"]["Name"],
-            "Jellyfin Kattri (libmpv)"
-        );
+        assert_eq!(captured[1].body["DeviceProfile"]["Name"], "Jetfin (libmpv)");
         assert_eq!(
             captured[2].path,
             format!("/Items/{CHANNEL_ID}/PlaybackInfo")

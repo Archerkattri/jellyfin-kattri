@@ -2,7 +2,7 @@
 <component type="desktop-application">
   <id>org.kattri.JellyfinKattri</id>
   <metadata_license>CC0-1.0</metadata_license>
-  <name>Jellyfin Kattri</name>
+  <name>Jetfin</name>
   <summary>A fast, native Jellyfin desktop client</summary>
   <project_license>GPL-3.0-only</project_license>
   <developer id="org.kattri">
@@ -12,7 +12,7 @@
 
   <description>
     <p>
-      Jellyfin Kattri is a native desktop client for Jellyfin. It draws its interface with
+      Jetfin is a native desktop client for Jellyfin. It draws its interface with
       egui on an OpenGL surface and plays video with libmpv in the same window: no web view,
       no JavaScript UI, and no server changes.
     </p>

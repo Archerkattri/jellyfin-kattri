@@ -3,12 +3,9 @@ use std::time::Duration;
 
 use serde::Deserialize;
 
-pub(crate) const API_URL: &str =
-    "https://api.github.com/repos/Archerkattri/jellyfin-kattri/releases/latest";
-pub(crate) const RELEASE_PAGE_URL: &str =
-    "https://github.com/Archerkattri/jellyfin-kattri/releases";
-const RELEASE_DOWNLOAD_PREFIX: &str =
-    "https://github.com/Archerkattri/jellyfin-kattri/releases/download/";
+pub(crate) const API_URL: &str = "https://api.github.com/repos/Archerkattri/jetfin/releases/latest";
+pub(crate) const RELEASE_PAGE_URL: &str = "https://github.com/Archerkattri/jetfin/releases";
+const RELEASE_DOWNLOAD_PREFIX: &str = "https://github.com/Archerkattri/jetfin/releases/download/";
 const REQUEST_TIMEOUT: Duration = Duration::from_secs(8);
 pub(crate) const MAX_RESPONSE_BYTES: usize = 256 * 1024;
 

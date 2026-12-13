@@ -541,7 +541,7 @@ fn pending_power_guard(
 }
 
 #[cfg(target_os = "linux")]
-const APPLICATION_NAME: &str = "Jellyfin Kattri";
+const APPLICATION_NAME: &str = "Jetfin";
 
 #[cfg(target_os = "linux")]
 const LOGIND_INHIBITION: &str = "systemd-logind sleep/idle inhibition";

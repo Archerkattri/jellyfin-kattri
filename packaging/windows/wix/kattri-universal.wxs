@@ -48,7 +48,7 @@
 -->
 <Wix xmlns="http://wixtoolset.org/schemas/v4/wxs">
   <Package
-    Name="Jellyfin Kattri"
+    Name="Jetfin"
     Manufacturer="Kattri"
     Version="$(var.Version)"
     UpgradeCode="35630542-A9E3-4ADD-AA5E-51534AC570F5"
@@ -160,8 +160,8 @@
         <Component Id="StartMenuShortcutComponent" Guid="*">
           <Shortcut
             Id="StartMenuShortcut"
-            Name="Jellyfin Kattri"
-            Description="Jellyfin Kattri"
+            Name="Jetfin"
+            Description="Jetfin"
             Target="[INSTALLFOLDER]$(var.ExeName)"
             WorkingDirectory="INSTALLFOLDER"
             Icon="KattriIcon" />
