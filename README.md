@@ -38,26 +38,32 @@ Kattri uses Rust, egui, and libmpv. No embedded browser, and no changes needed o
 
 ## Performance vs Jellyfin Desktop
 
-Windows x64 startup comparison of installed Jellyfin Desktop and Jellyfin Kattri 1.0.6.
-The table reports medians across the five measured launches per app (runs 2–6).
+Cross-platform startup, memory, and playback benchmarks comparing Jellyfin Kattri against the official Jellyfin client (`Jellyfin Desktop 2.0.0-dev` on Windows/Linux and `Jellyfin Media Player 1.12.0` on macOS). All medians are across 5 measured runs after 1 warmup launch.
 
-| Metric | Kattri 1.0.6 | Jellyfin Desktop |
-| --- | ---: | ---: |
-| Launch to first window (median) | 76.9 ms | 2,865 ms |
-| Launch to first window (range) | 62.6–80.5 ms | 1,772.3–4,474.8 ms |
-| Process-tree working set after 5 seconds (median) | 256.8 MiB | 433.0 MiB |
-| Process-tree private memory after 5 seconds (median) | 239.3 MiB | 358.6 MiB |
+| Platform | Metric | Kattri | Official Jellyfin |
+| --- | --- | ---: | ---: |
+| **Windows x64** (idle PC) | Launch to first window (median) | **57.4 ms** (`1` proc) | **5,418.5 ms** (`2` procs) |
+| **Windows x64** (idle PC) | Idle memory after 5s (Working Set / Private) | **238.4 / 214.6 MiB** | **440.2 / 364.9 MiB** |
+| **Windows x64** (CPU decode) | Video-only playback (`decode_mode = "off"`) | **8.8% CPU · 95.4 MiB WS** | — |
+| **Linux x64** (Ubuntu 24.04, RTX 4060) | Launch to first window (median) | **39.2 ms** (`1` proc) | **577.5 ms** (`8` procs) |
+| **Linux x64** (Ubuntu 24.04, RTX 4060) | Idle RSS after 5s (median) | **230.3 MiB** | **641.7 MiB** |
+| **Linux x64** (video-only, muted) | Playback CPU vs GPU (`nvdec`) | **8.6% CPU (271.1 MiB) · 7.4% GPU (270.8 MiB)** | — |
+| **macOS Apple Silicon** (macOS 14.6.1) | Launch readiness (median) | **73.5 ms** (`1` proc) | **721.2 ms** to WebEngine (`2` procs) |
+| **macOS Apple Silicon** (macOS 14.6.1) | Idle RSS after 5s (median) | **63.9 MiB** | **206.0 MiB** |
+| **macOS Apple Silicon** (video-only) | Playback (`fixture-video-only.mp4`) | **25.2% CPU · 66.5 MiB RSS** | — |
 
 <details>
-<summary>See individual startup runs</summary>
+<summary>See individual platform runs &amp; test notes</summary>
 
-| Run | Kattri 1.0.6: first window | Jellyfin Desktop: first window |
-| --- | ---: | ---: |
-| 2 | 76.9 ms | 2,865 ms |
-| 3 | 62.6 ms | 2,294.1 ms |
-| 4 | 62.8 ms | 3,396.5 ms |
-| 5 | 80.5 ms | 4,474.8 ms |
-| 6 | 78.4 ms | 1,772.3 ms |
+- **Windows x64** (gated on `< 8%` total CPU before each launch; Kattri `target/release/jellyfin-kattri.exe` vs `Jellyfin Desktop 2.0.0-dev`):
+  - Kattri runs 1–5: `57.4 ms`, `51.9 ms`, `95.9 ms`, `72.4 ms`, `55.4 ms`
+  - Jellyfin Desktop runs 1–5: `4,264.3 ms`, `5,418.5 ms`, `9,425.1 ms`, `4,546.3 ms`, `7,796.8 ms`
+- **Linux x64** (Intel i7-14700K + RTX 4060, X11, extracted `AppRun` vs `org.jellyfin.JellyfinDesktop` Flatpak `--platform xcb`):
+  - Kattri runs 1–5: `39.1 ms`, `39.2 ms`, `39.7 ms`, `39.3 ms`, `38.8 ms`
+  - Jellyfin Desktop runs 1–5: `587.6 ms`, `575.5 ms`, `566.6 ms`, `596.6 ms`, `577.5 ms`
+- **macOS Apple Silicon** (MacBook Air `arm64`, `macOS 14.6.1`, vs `Jellyfin Media Player 1.12.0`):
+  - Kattri runs 1–5 (process RSS > 20 MiB): `66.9 ms`, `78.1 ms`, `73.5 ms`, `119.9 ms`, `69.4 ms`
+  - Jellyfin Media Player runs 1–5 (WebEngine spawn): `923.6 ms`, `675.9 ms`, `710.7 ms`, `741.2 ms`, `721.2 ms`
 
 </details>
 
