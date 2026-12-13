@@ -233,16 +233,16 @@ mod tests {
     #[test]
     fn remembers_and_updates_avatars_per_server_without_secrets() {
         let mut store = SavedProfiles::open(None);
-        store.remember("http://10.50.0.10:8096/", "krishi");
-        store.remember("http://10.50.0.10:8096", "alex");
-        assert_eq!(store.for_server("http://10.50.0.10:8096").len(), 2);
+        store.remember("https://media.example/", "viewer");
+        store.remember("https://media.example", "guest");
+        assert_eq!(store.for_server("https://media.example").len(), 2);
 
-        store.set_avatar("http://10.50.0.10:8096", "krishi", ProfileAvatar::Preset(3));
+        store.set_avatar("https://media.example", "viewer", ProfileAvatar::Preset(3));
         assert_eq!(
-            store.avatar_for("http://10.50.0.10:8096/", "KRISHI"),
+            store.avatar_for("https://media.example/", "VIEWER"),
             ProfileAvatar::Preset(3)
         );
-        store.remove("http://10.50.0.10:8096", "alex");
-        assert_eq!(store.for_server("http://10.50.0.10:8096").len(), 1);
+        store.remove("https://media.example", "guest");
+        assert_eq!(store.for_server("https://media.example").len(), 1);
     }
 }

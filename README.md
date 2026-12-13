@@ -1,8 +1,8 @@
 <p align="center">
-  <img src="packaging/linux/icons/kattri.svg" width="96" height="96" alt="jellyfin kattri logo">
+  <img src="packaging/linux/icons/kattri.svg" width="96" height="96" alt="Jetfin logo">
 </p>
 
-<h1 align="center">jellyfin kattri</h1>
+<h1 align="center">Jetfin</h1>
 
 <p align="center">
   <a href="https://github.com/Archerkattri/jellyfin-kattri/actions/workflows/rust-client-ci.yml"><img src="https://github.com/Archerkattri/jellyfin-kattri/actions/workflows/rust-client-ci.yml/badge.svg" alt="Rust client CI"></a>
@@ -10,7 +10,7 @@
   <a href="LICENSE"><img src="https://img.shields.io/badge/license-GPL--3.0--only-blue" alt="License: GPL-3.0-only"></a>
 </p>
 
-<p align="center"><strong>A native Rust desktop player for Jellyfin.</strong></p>
+<p align="center"><strong>Jetfin — a fast, native Rust desktop player for Jellyfin.</strong></p>
 <p align="center">
   <a href="https://github.com/Archerkattri/jellyfin-kattri/releases/download/v1.0.7/JellyfinKattri-1.0.7-x64.msi"><img src="https://img.shields.io/badge/Download-Windows%20(x64)-0078D4?style=for-the-badge&logo=windows&logoColor=white" alt="Download for Windows x64"></a>
   <a href="https://github.com/Archerkattri/jellyfin-kattri/releases/download/v1.0.7/kattri-1.0.7-macos-universal.dmg"><img src="https://img.shields.io/badge/Download-macOS%20(M%E2%80%91Chip%20%26%20Intel)-111111?style=for-the-badge&logo=apple&logoColor=white" alt="Download for macOS Apple Silicon and Intel"></a>
@@ -118,6 +118,12 @@ release is **v1.0.7**.
 Linux ARM64 has CI build/test coverage but no published release package.
 
 Verify downloaded files against checksum sidecars when they are published with the release; otherwise compute a local digest and compare it with a separately trusted value. Do not assume a `SHA256SUMS` manifest is attached. SBOM and asset-binding evidence may be uploaded separately as a GitHub Actions artifact; no reproducible-build record is published with the release.
+
+```powershell
+# Windows (Scoop)
+scoop bucket add jetfin https://github.com/Archerkattri/jellyfin-kattri
+scoop install jetfin/jetfin
+```
 
 ```sh
 # Debian / Ubuntu
@@ -334,9 +340,13 @@ Issues and pull requests are welcome. Run the development checks above before se
 change; formatting, strict Clippy and the workspace tests must pass. Release history is in
 [CHANGELOG.md](CHANGELOG.md).
 
+## Acknowledgements
+
+- [CrustyFin](https://github.com/denindavis01/CrustyFin) (`MIT` license) — native Rust Jellyfin client whose UI patterns inspired ClearLogo display and server failover.
+
 ## License
 
 GPL-3.0-only. See `LICENSE` and `NOTICE`. The bundled Inter typeface is under the SIL Open
 Font License (`assets/fonts/OFL.txt`). Bundled native libraries and codecs keep their own
-licenses; the libmpv packaging notice is under `packaging/libmpv/NOTICE.txt`. Jellyfin
-Kattri is an independent client and is not affiliated with the Jellyfin project.
+licenses; the libmpv packaging notice is under `packaging/libmpv/NOTICE.txt`. Jetfin is an
+independent client and is not affiliated with the Jellyfin project.
