@@ -89,7 +89,7 @@ impl JellyfinClient {
                 ("limit", clamp_limit(limit).to_string()),
                 ("mediaTypes", "Video".to_owned()),
                 ("fields", "PrimaryImageAspectRatio,Overview".to_owned()),
-                ("enableImageTypes", "Primary,Backdrop,Thumb".to_owned()),
+                ("enableImageTypes", "Primary,Backdrop,Thumb,Logo".to_owned()),
             ],
         )
         .await

@@ -918,6 +918,12 @@ pub enum WorkerEvent {
         height: u32,
         rgba: Vec<u8>,
     },
+    LogoArtworkLoaded {
+        item_id: String,
+        width: u32,
+        height: u32,
+        rgba: Vec<u8>,
+    },
     /// No backdrop exists; callers should continue with the detail view's fallback artwork.
     BackdropArtworkUnavailable {
         request_id: u64,
@@ -1771,6 +1777,11 @@ pub(crate) enum WorkerCommand {
         request_id: u64,
         item_id: String,
         ambient: bool,
+    },
+    GetLogoArtwork {
+        item_id: String,
+        logo_target_id: String,
+        image_tag: Option<String>,
     },
     LoadCustomBackdrop {
         request_id: u64,
@@ -2926,6 +2937,19 @@ impl ApiWorker {
             request_id,
             item_id,
             ambient: true,
+        })
+    }
+
+    pub fn get_logo_artwork(
+        &self,
+        item_id: String,
+        logo_target_id: String,
+        image_tag: Option<String>,
+    ) -> Result<(), WorkerSubmitError> {
+        self.commands.send(WorkerCommand::GetLogoArtwork {
+            item_id,
+            logo_target_id,
+            image_tag,
         })
     }
 
@@ -6291,6 +6315,22 @@ async fn execute_command(
                 )
                 .await;
             }
+            WorkerCommand::GetLogoArtwork {
+                item_id,
+                logo_target_id,
+                image_tag,
+            } => {
+                start_logo_artwork_load(
+                    item_id,
+                    logo_target_id,
+                    image_tag,
+                    client.as_ref().cloned(),
+                    session.as_ref().cloned(),
+                    events.clone(),
+                    ctx.clone(),
+                )
+                .await;
+            }
             WorkerCommand::LoadCustomBackdrop { request_id, path } => {
                 let result = match custom_backdrop::read_custom_backdrop(&path).await {
                     Some(bytes) => decode_backdrop(bytes, events, true).await.ok(),
@@ -8520,6 +8560,39 @@ async fn fetch_character_avatar_pack(pack: &str) -> Result<Vec<PathBuf>, String>
     }
     paths.sort();
     Ok(paths)
+}
+
+async fn start_logo_artwork_load(
+    item_id: String,
+    logo_target_id: String,
+    image_tag: Option<String>,
+    client: Option<JellyfinClient>,
+    session: Option<Session>,
+    events: WorkerSink,
+    ctx: egui::Context,
+) {
+    let (Some(client), Some(session)) = (client, session) else {
+        return;
+    };
+    let Ok(bytes) = client
+        .get_logo_image(&session, &logo_target_id, image_tag.as_deref())
+        .await
+    else {
+        return;
+    };
+    if let Ok((width, height, rgba)) = decode_backdrop(bytes, &events, false).await {
+        send_event(
+            &events,
+            &ctx,
+            WorkerEvent::LogoArtworkLoaded {
+                item_id,
+                width,
+                height,
+                rgba,
+            },
+        )
+        .await;
+    }
 }
 
 async fn start_backdrop_artwork_load(

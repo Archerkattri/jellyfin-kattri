@@ -678,7 +678,11 @@ fn topbar(ui: &mut egui::Ui, app: &mut KattriApp, colors: Palette) -> TopbarTabs
     ui.horizontal_centered(|ui| {
         ui.add_space(20.0);
         app.ensure_brand_logo(ui.ctx());
-        let brand = RichText::new(ui_text(ids::SHELL_BRAND_NAME))
+        let brand_label = match app.settings.settings().general.brand_display {
+            kattri_settings::BrandDisplay::Jetfin => "jetfin",
+            kattri_settings::BrandDisplay::Jellyfin => ui_text(ids::SHELL_BRAND_NAME),
+        };
+        let brand = RichText::new(brand_label)
             .size(20.0)
             .strong()
             .color(colors.text);
@@ -2615,7 +2619,7 @@ fn home_view(
     let auto_rotate = app.settings.settings().general.home_hero_auto_rotate;
     let interval_seconds = app.settings.settings().general.home_hero_rotation_seconds as f64;
     let now_seconds = ui.input(|i| i.time);
-    let resolve_hero_artwork = |backdrop_id: &str| {
+    let resolve_hero_artwork = |backdrop_id: &str, item_id: &str| {
         let tex = app
             .home_hero_backdrops
             .get(backdrop_id)
@@ -2627,7 +2631,12 @@ fn home_view(
             })
             .map(|texture| egui::load::SizedTexture::new(texture.id(), texture.size_vec2()));
         let color = app.home_hero_colors.get(backdrop_id).copied();
-        (tex, color)
+        let logo = app
+            .item_logos
+            .get(item_id)
+            .or_else(|| app.item_logos.get(backdrop_id))
+            .map(|texture| egui::load::SizedTexture::new(texture.id(), texture.size_vec2()));
+        (tex, color, logo)
     };
     if let Some(action) = home::show(
         ui,
@@ -4247,6 +4256,9 @@ fn details_panel(
                         *state = Some((detail_panel_id, detail::DetailPanel::default()));
                     }
                     if let Some((_, panel)) = state.as_mut() {
+                        panel.set_logo(app.item_logos.get(&item.id).map(|texture| {
+                            egui::load::SizedTexture::new(texture.id(), texture.size_vec2())
+                        }));
                         let header = panel.show(
                             ui,
                             item,

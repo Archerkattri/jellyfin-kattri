@@ -17,7 +17,8 @@ use egui::{RichText, Ui};
 use kattri_client_core::focus::NavAction;
 use kattri_i18n::ids;
 use kattri_settings::{
-    GeneralSettings, HdrPreference, ImageFormat, InterfaceSize, LogDetail, Settings, ThemePreset,
+    BrandDisplay, GeneralSettings, HdrPreference, ImageFormat, InterfaceSize, LogDetail, Settings,
+    ThemePreset,
 };
 
 use crate::app::{KattriApp, Page};
@@ -701,6 +702,16 @@ fn general_page(ui: &mut Ui, app: &mut KattriApp, colors: Palette) {
             ui_text(ids::SETTINGS_GENERAL_SCREENSAVER_HELP),
             12.0,
         );
+        choice(
+            ui,
+            "Display brand",
+            "general_brand_display",
+            &mut general.brand_display,
+            &[
+                (BrandDisplay::Jetfin, "Jetfin"),
+                (BrandDisplay::Jellyfin, "Jellyfin"),
+            ],
+        );
         let mut displayed_preset = match general.theme_preset {
             ThemePreset::Light | ThemePreset::System => ThemePreset::JellyfinDark,
             preset => preset,
@@ -1230,6 +1241,52 @@ fn server_page(ui: &mut Ui, app: &mut KattriApp, colors: Palette) {
                 12.0,
             );
             ui.add_space(12.0);
+            if !app.server_url.trim().is_empty() {
+                subsection_heading(ui, "Failover server", colors);
+                let current_url = app.server_url.trim().to_owned();
+                let draft_id = egui::Id::unique(("settings_fallback_url", &current_url));
+                let err_id = egui::Id::unique(("settings_fallback_err", &current_url));
+                let mut draft = ui
+                    .data(|d| d.get_temp::<String>(draft_id))
+                    .unwrap_or_else(|| {
+                        app.saved_servers
+                            .fallback_url_for(&current_url)
+                            .unwrap_or("")
+                            .to_owned()
+                    });
+                ui.horizontal(|ui| {
+                    ui.label("Remote fallback URL:");
+                    let edit = ui.add(
+                        egui::TextEdit::singleline(&mut draft)
+                            .hint_text("https://jellyfin.example.com")
+                            .desired_width(260.0),
+                    );
+                    if edit.changed() {
+                        ui.data_mut(|d| d.insert_temp(draft_id, draft.clone()));
+                    }
+                    if ui.button("Save").clicked() {
+                        match app
+                            .saved_servers
+                            .set_fallback_url(&current_url, Some(draft.as_str()))
+                        {
+                            Ok(()) => ui.data_mut(|d| d.remove::<String>(err_id)),
+                            Err(err) => ui.data_mut(|d| {
+                                d.insert_temp(err_id, err);
+                            }),
+                        }
+                    }
+                });
+                if let Some(err) = ui.data(|d| d.get_temp::<String>(err_id)) {
+                    ui.label(egui::RichText::new(err).size(12.0).color(colors.danger));
+                }
+                muted(
+                    ui,
+                    colors,
+                    "Used automatically if the primary local address cannot be reached.",
+                    12.0,
+                );
+                ui.add_space(8.0);
+            }
             if ui.button(ui_text(ids::SETTINGS_BUTTON_SIGN_OUT)).clicked() {
                 app.disconnect();
             }

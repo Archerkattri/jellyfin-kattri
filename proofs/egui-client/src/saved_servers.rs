@@ -69,6 +69,44 @@ impl SavedServers {
             .or_else(|| self.list.entries().first())
     }
 
+    pub(crate) fn fallback_url_for(&self, base_url: &str) -> Option<&str> {
+        let canonical = ServerList::canonicalize_url(base_url, true).ok()?;
+        self.list
+            .entries()
+            .iter()
+            .find(|entry| entry.base_url() == canonical)
+            .and_then(ServerEntry::fallback_url)
+    }
+
+    pub(crate) fn set_fallback_url(
+        &mut self,
+        base_url: &str,
+        fallback_url: Option<&str>,
+    ) -> Result<(), String> {
+        let canonical =
+            ServerList::canonicalize_url(base_url, true).map_err(|error| error.to_string())?;
+        let Some(id) = self
+            .list
+            .entries()
+            .iter()
+            .find(|entry| entry.base_url() == canonical)
+            .map(|entry| entry.id().clone())
+        else {
+            return Err("Save or sign into this server first.".to_owned());
+        };
+        let mut next = self.list.clone();
+        next.set_fallback_url(&id, fallback_url)
+            .map_err(|error| error.to_string())?;
+        if let Some(path) = self.path.as_deref() {
+            write_atomic(path, next.encode().as_bytes()).map_err(|error| {
+                tracing::warn!(%error, "saved server list could not be written");
+                "Saved servers could not be written.".to_owned()
+            })?;
+        }
+        self.list = next;
+        Ok(())
+    }
+
     pub(crate) fn notice(&self) -> Option<&str> {
         self.notice.as_deref()
     }

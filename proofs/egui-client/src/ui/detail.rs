@@ -76,6 +76,7 @@ pub struct DetailPanel {
     overview_expanded: bool,
     cached_overview: Option<CachedClampedOverview>,
     requested_chapter_ticks: Option<u64>,
+    logo: Option<egui::load::SizedTexture>,
 }
 
 #[derive(Debug)]
@@ -88,6 +89,11 @@ struct CachedClampedOverview {
 }
 
 impl DetailPanel {
+    /// Set or clear the optional ClearLogo texture drawn in place of the text title.
+    pub fn set_logo(&mut self, logo: Option<egui::load::SizedTexture>) {
+        self.logo = logo;
+    }
+
     /// Returns and clears any chapter seek requested by clicking a chapter card.
     pub fn take_requested_chapter_ticks(&mut self) -> Option<u64> {
         self.requested_chapter_ticks.take()
@@ -172,15 +178,48 @@ impl DetailPanel {
                 ui.add_space(inset);
                 ui.vertical(|ui| {
                     ui.set_max_width(text_width);
-                    ui.add(
-                        egui::Label::new(
-                            RichText::new(&item.name)
-                                .size(42.0)
-                                .strong()
-                                .color(Color32::WHITE),
-                        )
-                        .wrap(),
-                    );
+                    if let Some(logo) = self.logo {
+                        let is_episode = item
+                            .item_type
+                            .as_deref()
+                            .is_some_and(|kind| kind.eq_ignore_ascii_case("Episode"));
+                        let max_w = text_width.min(340.0);
+                        let max_h = if is_episode { 64.0 } else { 96.0 };
+                        let scale = (max_w / logo.size.x.max(1.0))
+                            .min(max_h / logo.size.y.max(1.0))
+                            .min(1.0);
+                        let draw_size = egui::vec2(
+                            (logo.size.x * scale).max(1.0),
+                            (logo.size.y * scale).max(1.0),
+                        );
+                        ui.add(
+                            egui::Image::new(logo)
+                                .fit_to_exact_size(draw_size)
+                                .alt_text(&item.name),
+                        );
+                        if is_episode {
+                            ui.add_space(6.0);
+                            ui.add(
+                                egui::Label::new(
+                                    RichText::new(&item.name)
+                                        .size(28.0)
+                                        .strong()
+                                        .color(Color32::WHITE),
+                                )
+                                .wrap(),
+                            );
+                        }
+                    } else {
+                        ui.add(
+                            egui::Label::new(
+                                RichText::new(&item.name)
+                                    .size(42.0)
+                                    .strong()
+                                    .color(Color32::WHITE),
+                            )
+                            .wrap(),
+                        );
+                    }
                     if !metadata.is_empty() {
                         ui.add_space(8.0);
                         ui.horizontal_wrapped(|ui| {

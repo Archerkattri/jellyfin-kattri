@@ -308,6 +308,7 @@ impl WorkerCommand {
             | Self::LoadPhotoThumbnail { .. }
             | Self::LoadPhotoFullSize { .. }
             | Self::GetBackdropArtwork { .. }
+            | Self::GetLogoArtwork { .. }
             | Self::LoadCustomBackdrop { .. }
             | Self::GetLiveTvLogo { .. }
             | Self::MetadataThumbnail { .. }

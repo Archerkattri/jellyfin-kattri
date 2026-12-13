@@ -71,6 +71,7 @@ pub struct HeroItem<'a> {
     pub subtitle: Option<&'a str>,
     pub overview: Option<&'a str>,
     pub backdrop: Option<SizedTexture>,
+    pub logo: Option<SizedTexture>,
 }
 
 #[derive(Clone, Copy)]
@@ -285,14 +286,6 @@ impl HeroBanner {
             subtitle_top -= sub_galley.size().y;
             painter.galley(Pos2::new(layout.left, subtitle_top), sub_galley, sub_color);
         }
-        let title_galley = layout_text(
-            &painter,
-            item.title,
-            FontId::proportional(layout.title_size),
-            palette.text.gamma_multiply(alpha),
-            layout.text_width,
-            2,
-        );
         let title_bottom = if subtitle.is_some() {
             subtitle_top - 6.0
         } else if overview.is_some() {
@@ -300,12 +293,40 @@ impl HeroBanner {
         } else {
             block_bottom
         };
-        let title_top = title_bottom - title_galley.size().y;
-        painter.galley(
-            Pos2::new(layout.left, title_top),
-            title_galley,
-            palette.text.gamma_multiply(alpha),
-        );
+        if let Some(logo) = item.logo {
+            let max_w = layout.text_width.min(320.0);
+            let max_h = 92.0;
+            let raw = logo.size;
+            let scale = (max_w / raw.x.max(1.0))
+                .min(max_h / raw.y.max(1.0))
+                .min(1.0);
+            let draw_size = egui::vec2((raw.x * scale).max(1.0), (raw.y * scale).max(1.0));
+            let logo_rect = egui::Rect::from_min_size(
+                Pos2::new(layout.left, title_bottom - draw_size.y),
+                draw_size,
+            );
+            painter.image(
+                logo.id,
+                logo_rect,
+                egui::Rect::from_min_max(Pos2::ZERO, Pos2::new(1.0, 1.0)),
+                Color32::WHITE.gamma_multiply(alpha),
+            );
+        } else {
+            let title_galley = layout_text(
+                &painter,
+                item.title,
+                FontId::proportional(layout.title_size),
+                palette.text.gamma_multiply(alpha),
+                layout.text_width,
+                2,
+            );
+            let title_top = title_bottom - title_galley.size().y;
+            painter.galley(
+                Pos2::new(layout.left, title_top),
+                title_galley,
+                palette.text.gamma_multiply(alpha),
+            );
+        }
 
         let play = ui.put(
             layout.play_rect,

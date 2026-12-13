@@ -2300,6 +2300,31 @@ pub struct RuntimeAbout {
     pub driver: Option<String>,
 }
 
+fn logo_target_for_item(item: &BaseItemDto) -> (&str, Option<&str>) {
+    if let Some(tag) = item
+        .image_tags
+        .as_ref()
+        .and_then(|tags| tags.get("Logo"))
+        .and_then(Option::as_deref)
+        .filter(|tag| !tag.is_empty())
+    {
+        return (&item.id, Some(tag));
+    }
+    if let Some(parent_id) = item
+        .parent_logo_item_id
+        .as_deref()
+        .filter(|id| !id.is_empty())
+    {
+        return (
+            parent_id,
+            item.parent_logo_image_tag
+                .as_deref()
+                .filter(|tag| !tag.is_empty()),
+        );
+    }
+    (&item.id, None)
+}
+
 impl KattriApp {
     /// Record what the host learned about the player runtime.
     pub fn set_runtime_about(&mut self, about: RuntimeAbout) {
@@ -2408,6 +2433,8 @@ pub struct KattriApp {
     pub(crate) home_hero_backdrop: Option<(String, egui::TextureHandle)>,
     pub(crate) home_hero_backdrops: HashMap<String, egui::TextureHandle>,
     pub(crate) home_hero_colors: HashMap<String, egui::Color32>,
+    pub(crate) item_logos: HashMap<String, egui::TextureHandle>,
+    item_logo_attempted: HashSet<String>,
     home_hero_backdrop_requests: HashMap<u64, String>,
     home_hero_backdrop_attempted: HashSet<String>,
     last_selected_backdrop: Option<egui::TextureHandle>,
@@ -2608,6 +2635,7 @@ pub struct KattriApp {
     /// Launch notice, such as a missing profile folder. The user dismisses it once.
     launch_notice: Option<String>,
     pub(crate) saved_servers: SavedServers,
+    server_failover_attempted: bool,
     pub(crate) saved_profiles: SavedProfiles,
     pub(crate) avatar_cache: AvatarTextureCache,
     pub(crate) avatar_picker_open: bool,
@@ -3130,6 +3158,8 @@ impl KattriApp {
             home_hero_backdrop: None,
             home_hero_backdrops: HashMap::new(),
             home_hero_colors: HashMap::new(),
+            item_logos: HashMap::new(),
+            item_logo_attempted: HashSet::new(),
             home_hero_backdrop_requests: HashMap::new(),
             home_hero_backdrop_attempted: HashSet::new(),
             last_selected_backdrop: None,
@@ -3280,6 +3310,7 @@ impl KattriApp {
             pending_stream_url: None,
             launch_notice,
             saved_servers: SavedServers::open(default_servers_path()),
+            server_failover_attempted: false,
             saved_profiles: SavedProfiles::open(default_user_profiles_path()),
             avatar_cache: AvatarTextureCache::default(),
             avatar_picker_open: false,
@@ -4417,6 +4448,11 @@ impl KattriApp {
     /// Window settings of the running profile: the remembered placement and fullscreen state (M2-14).
     pub fn window_settings(&self) -> &kattri_settings::WindowSettings {
         &self.settings.settings().window
+    }
+
+    /// Configured display brand (`Jetfin` by default; `Jellyfin` for unity).
+    pub fn brand_display(&self) -> kattri_settings::BrandDisplay {
+        self.settings.settings().general.brand_display
     }
 
     /// Remember a normal-state window placement (M2-14). Uses the same queued save as the settings
@@ -6075,6 +6111,9 @@ impl KattriApp {
         self.home_hero_request = None;
         self.home_hero_backdrops.clear();
         self.home_hero_colors.clear();
+        self.item_logos.clear();
+        self.item_logo_attempted.clear();
+        self.server_failover_attempted = false;
         self.home_hero_backdrop_requests.clear();
         self.home_hero_backdrop_attempted.clear();
         self.episode_thumbnails.clear();
@@ -10826,7 +10865,8 @@ impl KattriApp {
                 self.home_hero_backdrop_attempted
                     .insert(candidate_id.clone());
                 self.home_hero_backdrop_requests
-                    .insert(request_id, candidate_id);
+                    .insert(request_id, candidate_id.clone());
+                self.request_logo_artwork(&candidate_id, &candidate_id, None);
             }
         }
         let Some(item_id) = self.home.hero_item_id() else {
@@ -10978,6 +11018,28 @@ impl KattriApp {
         }
     }
 
+    fn request_logo_artwork(
+        &mut self,
+        item_id: &str,
+        logo_target_id: &str,
+        image_tag: Option<String>,
+    ) {
+        if self.item_logos.contains_key(item_id) || self.item_logo_attempted.contains(item_id) {
+            return;
+        }
+        if self.item_logo_attempted.len() >= 64 {
+            self.item_logo_attempted.clear();
+            self.server_failover_attempted = false;
+        }
+        if self.worker.as_ref().is_some_and(|worker| {
+            worker
+                .get_logo_artwork(item_id.to_owned(), logo_target_id.to_owned(), image_tag)
+                .is_ok()
+        }) {
+            self.item_logo_attempted.insert(item_id.to_owned());
+        }
+    }
+
     fn request_detail_backdrop(&mut self) {
         let Some(item_id) = self.browse.details.selected_item_id.clone() else {
             return;
@@ -10986,6 +11048,12 @@ impl KattriApp {
             return;
         }
         self.detail_backdrop_attempted = true;
+        if let Some(item) = self.browse.details.selected_details.as_ref() {
+            let (target_id, tag) = logo_target_for_item(item);
+            let target_id = target_id.to_owned();
+            let tag = tag.map(str::to_owned);
+            self.request_logo_artwork(&item_id, &target_id, tag);
+        }
         let request_id = self.allocate_request_id();
         self.detail_artwork_request_id = request_id;
         if self
@@ -11628,6 +11696,9 @@ impl KattriApp {
         self.home_hero_request = None;
         self.home_hero_backdrops.clear();
         self.home_hero_colors.clear();
+        self.item_logos.clear();
+        self.item_logo_attempted.clear();
+        self.server_failover_attempted = false;
         self.home_hero_backdrop_requests.clear();
         self.home_hero_backdrop_attempted.clear();
         self.episode_thumbnails.clear();
@@ -11775,6 +11846,23 @@ impl KattriApp {
                             && server_url == self.server_url.trim()
                             && allow_http == self.allow_insecure_remote_http
                         {
+                            if !self.server_failover_attempted
+                                && let Some(fallback) = self
+                                    .saved_servers
+                                    .fallback_url_for(&server_url)
+                                    .map(str::to_owned)
+                            {
+                                self.server_failover_attempted = true;
+                                self.server_url = fallback;
+                                if matches!(self.connection, ConnectionStatus::Connecting { .. }) {
+                                    self.apply_connection_status(ConnectionStatus::Disconnected {
+                                        error: None,
+                                    });
+                                }
+                                self.check_current_server();
+                                ctx.request_repaint();
+                                continue;
+                            }
                             self.server_preview = None;
                             self.record_error_for_crash_report(&format!(
                                 "server check failed: {message}"
@@ -13471,6 +13559,28 @@ impl KattriApp {
                     }
                     self.episode_thumbnail_pending.remove(&request_id);
                     self.pump_episode_thumbnails();
+                }
+                WorkerEvent::LogoArtworkLoaded {
+                    item_id,
+                    width,
+                    height,
+                    rgba,
+                    ..
+                } => {
+                    if self.item_logos.len() >= 24 {
+                        self.item_logos.clear();
+                        self.item_logo_attempted.clear();
+                    }
+                    let color_image = egui::ColorImage::from_rgba_unmultiplied(
+                        [width as usize, height as usize],
+                        &rgba,
+                    );
+                    let texture = ctx.load_texture(
+                        format!("jetfin-logo:{item_id}"),
+                        color_image,
+                        egui::TextureOptions::LINEAR,
+                    );
+                    self.item_logos.insert(item_id, texture);
                 }
                 WorkerEvent::BackdropArtworkLoaded {
                     request_id,
@@ -15640,6 +15750,8 @@ mod home_navigation_tests {
             primary_image_aspect_ratio: None,
             image_tags: None,
             backdrop_image_tags: None,
+            parent_logo_item_id: None,
+            parent_logo_image_tag: None,
             user_data: None,
             community_rating: None,
             critic_rating: None,

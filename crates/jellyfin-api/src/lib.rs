@@ -824,6 +824,25 @@ impl JellyfinClient {
         .await
     }
 
+    /// Fetch a title's transparent ClearLogo image (`Items/{id}/Images/Logo`), bounded for hero/detail display.
+    pub async fn get_logo_image(
+        &self,
+        session: &Session,
+        item_id: &str,
+        image_tag: Option<&str>,
+    ) -> Result<Vec<u8>, ApiError> {
+        home::validate_id(item_id)?;
+        self.get_image_at(
+            session,
+            &["Items", item_id, "Images", "Logo"],
+            image_tag,
+            640,
+            240,
+            ImageEncoding::Png,
+        )
+        .await
+    }
+
     pub(crate) async fn get_primary_image_at(
         &self,
         session: &Session,
@@ -832,6 +851,30 @@ impl JellyfinClient {
         max_width: u32,
         max_height: u32,
     ) -> Result<Vec<u8>, ApiError> {
+        self.get_image_at(
+            session,
+            path,
+            image_tag,
+            max_width,
+            max_height,
+            ImageEncoding::Jpeg,
+        )
+        .await
+    }
+
+    async fn get_image_at(
+        &self,
+        session: &Session,
+        path: &[&str],
+        image_tag: Option<&str>,
+        max_width: u32,
+        max_height: u32,
+        encoding: ImageEncoding,
+    ) -> Result<Vec<u8>, ApiError> {
+        let (format, accept) = match encoding {
+            ImageEncoding::Jpeg => ("jpg", "image/jpeg"),
+            ImageEncoding::Png => ("png", "image/png"),
+        };
         if image_tag.is_some_and(|tag| {
             tag.is_empty() || tag.len() > 128 || tag.chars().any(char::is_control)
         }) {
@@ -844,7 +887,7 @@ impl JellyfinClient {
             ("maxWidth", max_width.as_str()),
             ("maxHeight", max_height.as_str()),
             ("quality", "82"),
-            ("format", "jpg"),
+            ("format", format),
         ];
         if let Some(tag) = image_tag {
             query.push(("tag", tag));
@@ -856,7 +899,7 @@ impl JellyfinClient {
             .timeout(Duration::from_secs(15));
         let request = self
             .add_metadata(request, Some(&session.access_token))
-            .header(header::ACCEPT, "image/jpeg");
+            .header(header::ACCEPT, accept);
         let mut response = request.send().await.map_err(transport_error)?;
         let status = response.status();
         if status == StatusCode::UNAUTHORIZED {
@@ -2304,6 +2347,10 @@ pub struct BaseItemDto {
     #[serde(default)]
     pub backdrop_image_tags: Option<Vec<String>>,
     #[serde(default)]
+    pub parent_logo_item_id: Option<String>,
+    #[serde(default)]
+    pub parent_logo_image_tag: Option<String>,
+    #[serde(default)]
     pub user_data: Option<UserItemDataDto>,
     #[serde(default)]
     pub community_rating: Option<f32>,
@@ -2317,6 +2364,12 @@ pub struct BaseItemDto {
     pub chapters: Option<Vec<ChapterInfo>>,
     #[serde(default)]
     pub provider_ids: Option<HashMap<String, String>>,
+}
+
+#[derive(Clone, Copy)]
+enum ImageEncoding {
+    Jpeg,
+    Png,
 }
 
 /// Name/GUID pair attached to a Jellyfin item (for example, studio credits).

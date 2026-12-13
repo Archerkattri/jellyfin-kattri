@@ -906,7 +906,14 @@ pub(super) fn show(
     colors: Palette,
     focus_entries: &mut Vec<CardFocus>,
     visible_artwork: &mut Vec<(String, String)>,
-    resolve_hero_artwork: impl Fn(&str) -> (Option<SizedTexture>, Option<egui::Color32>),
+    resolve_hero_artwork: impl Fn(
+        &str,
+        &str,
+    ) -> (
+        Option<SizedTexture>,
+        Option<egui::Color32>,
+        Option<SizedTexture>,
+    ),
     HeroRotation {
         now_seconds,
         auto_rotate,
@@ -1030,7 +1037,8 @@ pub(super) fn show(
             } else {
                 (card.media.title.as_str(), None)
             };
-        let (hero_backdrop, bar_color) = resolve_hero_artwork(&card.media.backdrop_id);
+        let (hero_backdrop, bar_color, hero_logo) =
+            resolve_hero_artwork(&card.media.backdrop_id, &card.media.id);
         let item = HeroItem {
             id: &card.media.id,
             title: hero_title,
@@ -1039,6 +1047,7 @@ pub(super) fn show(
             // Episodes and some titles have no backdrop of their own; their primary artwork
             // (a 16:9 still for episodes) is the fallback.
             backdrop: hero_backdrop.or_else(|| card_view(card).image),
+            logo: hero_logo,
         };
         let options = HeroOptions {
             height: (ui.ctx().content_rect().height() * 0.6).clamp(HERO_HEIGHT, 640.0),

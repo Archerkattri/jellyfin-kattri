@@ -24,7 +24,7 @@ pub const MAX_DISPLAY_NAME_CHARS: usize = 64;
 /// Maximum base URL length in bytes, before canonicalization.
 pub const MAX_BASE_URL_BYTES: usize = 2048;
 /// Maximum persisted record size in bytes.
-pub const MAX_RECORD_BYTES: usize = 128 * 1024;
+pub const MAX_RECORD_BYTES: usize = 256 * 1024;
 const MAX_JSON_DEPTH: usize = 8;
 
 /// Why a server list operation or record decode was refused. Variants carry no
@@ -122,6 +122,7 @@ pub struct ServerEntry {
     id: ServerId,
     display_name: String,
     base_url: String,
+    fallback_url: Option<String>,
     allow_insecure_remote_http: bool,
 }
 
@@ -138,6 +139,7 @@ impl ServerEntry {
             id,
             display_name: canonical_display_name(display_name)?,
             base_url: canonical_base_url(base_url, allow_insecure_remote_http)?,
+            fallback_url: None,
             allow_insecure_remote_http,
         })
     }
@@ -158,6 +160,24 @@ impl ServerEntry {
 
     pub fn allow_insecure_remote_http(&self) -> bool {
         self.allow_insecure_remote_http
+    }
+
+    pub fn fallback_url(&self) -> Option<&str> {
+        self.fallback_url.as_deref()
+    }
+
+    /// Set or clear a validated fallback/remote URL for automatic failover.
+    pub fn set_fallback_url(&mut self, url: Option<&str>) -> Result<(), ServerListError> {
+        let Some(raw) = url.map(str::trim).filter(|s| !s.is_empty()) else {
+            self.fallback_url = None;
+            return Ok(());
+        };
+        let canonical = canonical_base_url(raw, self.allow_insecure_remote_http)?;
+        if canonical == self.base_url {
+            return Err(ServerListError::DuplicateBaseUrl);
+        }
+        self.fallback_url = Some(canonical);
+        Ok(())
     }
 }
 
@@ -249,6 +269,27 @@ impl ServerList {
         Ok(())
     }
 
+    pub fn set_fallback_url(
+        &mut self,
+        id: &ServerId,
+        fallback_url: Option<&str>,
+    ) -> Result<(), ServerListError> {
+        let index = self.position(id)?;
+        let entry = self
+            .entries
+            .get_mut(index)
+            .ok_or(ServerListError::NotFound)?;
+        entry.set_fallback_url(fallback_url)
+    }
+
+    /// Canonicalize a user-entered server URL using the exact same rules as [`ServerEntry`].
+    pub fn canonicalize_url(
+        raw: &str,
+        allow_insecure_remote_http: bool,
+    ) -> Result<String, ServerListError> {
+        canonical_base_url(raw, allow_insecure_remote_http)
+    }
+
     fn position(&self, id: &ServerId) -> Result<usize, ServerListError> {
         self.entries
             .iter()
@@ -281,6 +322,10 @@ impl ServerList {
             } else {
                 "false"
             });
+            if let Some(fallback) = &entry.fallback_url {
+                out.push_str(",\"fallback_url\":");
+                write_json_string(&mut out, fallback);
+            }
             out.push('}');
         }
         out.push_str("]}");
@@ -320,7 +365,7 @@ impl ServerList {
             let Json::Object(members) = item else {
                 return Err(E::MalformedRecord);
             };
-            check_keys(
+            check_server_keys(
                 members,
                 &[
                     "id",
@@ -328,18 +373,26 @@ impl ServerList {
                     "base_url",
                     "allow_insecure_remote_http",
                 ],
+                &["fallback_url"],
             )?;
             let id = ServerId::parse(json_str(members, "id")?)?;
             let allow = match find_field(members, "allow_insecure_remote_http")? {
                 Json::Bool(value) => *value,
                 _ => return Err(E::MalformedRecord),
             };
-            let entry = ServerEntry::new(
+            let mut entry = ServerEntry::new(
                 id,
                 json_str(members, "display_name")?,
                 json_str(members, "base_url")?,
                 allow,
             )?;
+            if let Ok(value) = find_field(members, "fallback_url") {
+                match value {
+                    Json::Null => {}
+                    Json::String(raw) => entry.set_fallback_url(Some(raw))?,
+                    _ => return Err(E::MalformedRecord),
+                }
+            }
             list.add(entry)?;
         }
 
@@ -542,6 +595,25 @@ fn check_keys(members: &[(String, Json)], expected: &[&str]) -> Result<(), Serve
     }
 }
 
+fn check_server_keys(
+    members: &[(String, Json)],
+    required: &[&str],
+    optional: &[&str],
+) -> Result<(), ServerListError> {
+    let has_required = required
+        .iter()
+        .all(|key| members.iter().filter(|(name, _)| name == key).count() == 1);
+    let no_unknown = members.iter().all(|(name, _)| {
+        let count = members.iter().filter(|(other, _)| other == name).count();
+        count == 1 && (required.contains(&name.as_str()) || optional.contains(&name.as_str()))
+    });
+    if has_required && no_unknown {
+        Ok(())
+    } else {
+        Err(ServerListError::MalformedRecord)
+    }
+}
+
 /// Keys written to the record. Used by the guard test.
 pub const RECORD_KEYS: &[&str] = &[
     "version",
@@ -550,6 +622,7 @@ pub const RECORD_KEYS: &[&str] = &[
     "id",
     "display_name",
     "base_url",
+    "fallback_url",
     "allow_insecure_remote_http",
 ];
 
@@ -1135,6 +1208,25 @@ mod tests {
             ServerList::decode(&big),
             Err(ServerListError::RecordTooLarge)
         );
+    }
+
+    #[test]
+    fn fallback_url_round_trips_and_rejects_duplicate() -> Result<(), ServerListError> {
+        let mut list = ServerList::new();
+        let mut item = entry(GUID_A, "Home", "https://lan.example")?;
+        assert_eq!(
+            item.set_fallback_url(Some("https://lan.example")),
+            Err(ServerListError::DuplicateBaseUrl)
+        );
+        item.set_fallback_url(Some("https://remote.example/"))?;
+        assert_eq!(item.fallback_url(), Some("https://remote.example"));
+        list.add(item)?;
+        let decoded = ServerList::decode(&list.encode())?;
+        assert_eq!(
+            decoded.entries()[0].fallback_url(),
+            Some("https://remote.example")
+        );
+        Ok(())
     }
 
     #[test]

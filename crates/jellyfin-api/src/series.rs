@@ -43,7 +43,7 @@ impl JellyfinClient {
                     ("enableUserData", "true".to_owned()),
                     ("enableImages", "true".to_owned()),
                     ("imageTypeLimit", "1".to_owned()),
-                    ("enableImageTypes", "Primary,Backdrop".to_owned()),
+                    ("enableImageTypes", "Primary,Backdrop,Logo".to_owned()),
                 ],
             )
             .await;
