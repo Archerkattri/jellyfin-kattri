@@ -8,8 +8,8 @@ use std::pin::Pin;
 use std::time::Duration;
 
 use reqwest::Url;
-use reqwest::redirect::Policy;
 
+use crate::redirect::{build_redirect_policy, normalize_redirect_hosts, validate_final_response};
 use crate::verify::MAX_ENVELOPE_BYTES;
 use crate::{Channel, InstallState, Keyring, UpdateError, VerifiedManifest, open_envelope};
 
@@ -41,21 +41,29 @@ trait ManifestTransport: Send + Sync {
     ) -> Pin<Box<dyn Future<Output = Result<ManifestResponse, UpdateError>> + Send + 'a>>;
 }
 
-/// Reqwest transport with redirects disabled and bounded connection and body reads.
+/// Reqwest transport with bounded connection and body reads, and optional allow-listed redirects.
 struct ReqwestManifestTransport {
     client: reqwest::Client,
+    allow_redirects: bool,
 }
 
 impl ReqwestManifestTransport {
-    fn new() -> Result<Self, UpdateError> {
+    fn new(allowed_origin: Url, allowed_redirect_hosts: Vec<String>) -> Result<Self, UpdateError> {
+        let allow_redirects = !allowed_redirect_hosts.is_empty();
         let client = reqwest::Client::builder()
-            .redirect(Policy::none())
+            .redirect(build_redirect_policy(
+                allowed_origin,
+                allowed_redirect_hosts,
+            ))
             .connect_timeout(CONNECT_TIMEOUT)
             .read_timeout(READ_TIMEOUT)
             .timeout(TOTAL_TIMEOUT)
             .build()
             .map_err(|_| UpdateError::ManifestTransport)?;
-        Ok(Self { client })
+        Ok(Self {
+            client,
+            allow_redirects,
+        })
     }
 }
 
@@ -75,7 +83,9 @@ impl ManifestTransport for ReqwestManifestTransport {
             let final_url = response.url().clone();
             let redirected = status.is_redirection() || final_url.as_str() != url.as_str();
 
-            if redirected || status.as_u16() != reqwest::StatusCode::OK.as_u16() {
+            if (!self.allow_redirects && redirected)
+                || status.as_u16() != reqwest::StatusCode::OK.as_u16()
+            {
                 return Ok(ManifestResponse {
                     status: status.as_u16(),
                     final_url,
@@ -114,18 +124,39 @@ impl ManifestTransport for ReqwestManifestTransport {
 pub struct ManifestFetcher {
     transport: Box<dyn ManifestTransport>,
     allowed_origin: Url,
+    allowed_redirect_hosts: Vec<String>,
 }
 
 impl ManifestFetcher {
     /// Build the production transport for a configured origin such as `https://updates.example`.
     pub fn reqwest(allowed_origin: &str) -> Result<Self, UpdateError> {
-        let allowed_origin = parse_endpoint(allowed_origin)?;
-        Self::with_transport(Box::new(ReqwestManifestTransport::new()?), allowed_origin)
+        Self::reqwest_with_redirects(allowed_origin, &[])
     }
 
+    /// Build the production transport allowing up to [`crate::redirect::MAX_REDIRECT_HOPS`] HTTPS
+    /// redirects onto `allowed_redirect_hosts` (for example GitHub Releases).
+    pub fn reqwest_with_redirects(
+        allowed_origin: &str,
+        allowed_redirect_hosts: &[&str],
+    ) -> Result<Self, UpdateError> {
+        let allowed_origin = parse_endpoint(allowed_origin)?;
+        let hosts = normalize_redirect_hosts(allowed_redirect_hosts, &UpdateError::ManifestOrigin)?;
+        let transport = ReqwestManifestTransport::new(allowed_origin.clone(), hosts.clone())?;
+        Self::with_transport_and_redirects(Box::new(transport), allowed_origin, hosts)
+    }
+
+    #[cfg(test)]
     fn with_transport(
         transport: Box<dyn ManifestTransport>,
         allowed_origin: Url,
+    ) -> Result<Self, UpdateError> {
+        Self::with_transport_and_redirects(transport, allowed_origin, Vec::new())
+    }
+
+    fn with_transport_and_redirects(
+        transport: Box<dyn ManifestTransport>,
+        allowed_origin: Url,
+        allowed_redirect_hosts: Vec<String>,
     ) -> Result<Self, UpdateError> {
         if !is_https_url(&allowed_origin)
             || allowed_origin.path() != "/"
@@ -136,6 +167,7 @@ impl ManifestFetcher {
         Ok(Self {
             transport,
             allowed_origin,
+            allowed_redirect_hosts,
         })
     }
 
@@ -157,15 +189,15 @@ impl ManifestFetcher {
         }
 
         let response = self.transport.get(&manifest_url).await?;
-        if response.final_url.origin() != self.allowed_origin.origin() {
-            return Err(UpdateError::ManifestOrigin);
-        }
-        if response.redirected || response.final_url.as_str() != manifest_url.as_str() {
-            return Err(UpdateError::ManifestRedirect);
-        }
-        if (300..400).contains(&response.status) {
-            return Err(UpdateError::ManifestRedirect);
-        }
+        validate_final_response(
+            &manifest_url,
+            &self.allowed_origin,
+            &self.allowed_redirect_hosts,
+            &response.final_url,
+            response.redirected,
+            response.status,
+            true,
+        )?;
         if response.status != reqwest::StatusCode::OK.as_u16() {
             return Err(UpdateError::ManifestHttpStatus {
                 status: response.status,

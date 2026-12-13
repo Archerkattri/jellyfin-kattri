@@ -15,9 +15,9 @@ use std::time::Duration;
 use tokio::sync::{mpsc, oneshot};
 
 use reqwest::Url;
-use reqwest::redirect::Policy;
 use sha2::{Digest, Sha256};
 
+use crate::redirect::{build_redirect_policy, normalize_redirect_hosts, validate_final_response};
 use crate::{UpdateError, VerifiedManifest};
 
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(10);
@@ -56,18 +56,34 @@ pub trait ChunkSink: Send {
 
 struct ReqwestFileTransport {
     client: reqwest::Client,
+    allow_redirects: bool,
 }
 
 impl ReqwestFileTransport {
-    fn new() -> Result<Self, UpdateError> {
+    fn new(allowed_origin: Url, allowed_redirect_hosts: Vec<String>) -> Result<Self, UpdateError> {
+        let allow_redirects = !allowed_redirect_hosts.is_empty();
         let client = reqwest::Client::builder()
-            .redirect(Policy::none())
+            .redirect(build_redirect_policy(
+                allowed_origin,
+                allowed_redirect_hosts,
+            ))
             .connect_timeout(CONNECT_TIMEOUT)
             .read_timeout(READ_TIMEOUT)
             .timeout(TOTAL_TIMEOUT)
             .build()
             .map_err(|_| UpdateError::ArtifactTransport)?;
-        Ok(Self { client })
+        Ok(Self {
+            client,
+            allow_redirects,
+        })
+    }
+
+    #[cfg(test)]
+    fn no_redirects() -> Result<Self, UpdateError> {
+        Self::new(
+            Url::parse("https://localhost/").map_err(|_| UpdateError::ArtifactTransport)?,
+            Vec::new(),
+        )
     }
 }
 
@@ -88,7 +104,9 @@ impl ArtifactFileTransport for ReqwestFileTransport {
             let status = response.status();
             let final_url = response.url().clone();
             let redirected = status.is_redirection() || final_url.as_str() != url.as_str();
-            if redirected || status.as_u16() != reqwest::StatusCode::OK.as_u16() {
+            if (!self.allow_redirects && redirected)
+                || status.as_u16() != reqwest::StatusCode::OK.as_u16()
+            {
                 return Ok(FileResponse {
                     status: status.as_u16(),
                     final_url,
@@ -151,19 +169,40 @@ impl Drop for DownloadedArtifact {
 pub struct ArtifactFileDownloader {
     transport: Arc<dyn ArtifactFileTransport>,
     allowed_origin: Url,
+    allowed_redirect_hosts: Vec<String>,
 }
 
 impl ArtifactFileDownloader {
     /// Create the production reqwest transport for a configured HTTPS origin.
     pub fn reqwest(allowed_origin: &str) -> Result<Self, UpdateError> {
+        Self::reqwest_with_redirects(allowed_origin, &[])
+    }
+
+    /// Create the production reqwest transport allowing up to
+    /// [`crate::redirect::MAX_REDIRECT_HOPS`] HTTPS redirects onto `allowed_redirect_hosts`.
+    pub fn reqwest_with_redirects(
+        allowed_origin: &str,
+        allowed_redirect_hosts: &[&str],
+    ) -> Result<Self, UpdateError> {
         let origin = parse_url(allowed_origin)?;
-        Self::with_transport(Arc::new(ReqwestFileTransport::new()?), origin)
+        let hosts = normalize_redirect_hosts(allowed_redirect_hosts, &UpdateError::ArtifactOrigin)?;
+        let transport = ReqwestFileTransport::new(origin.clone(), hosts.clone())?;
+        Self::with_transport_and_redirects(Arc::new(transport), origin, hosts)
     }
 
     /// Create a downloader with an injected streaming transport (primarily for tests).
     pub fn with_transport(
         transport: Arc<dyn ArtifactFileTransport>,
         allowed_origin: Url,
+    ) -> Result<Self, UpdateError> {
+        Self::with_transport_and_redirects(transport, allowed_origin, Vec::new())
+    }
+
+    /// Create a downloader with an injected streaming transport and redirect host allow-list.
+    pub fn with_transport_and_redirects(
+        transport: Arc<dyn ArtifactFileTransport>,
+        allowed_origin: Url,
+        allowed_redirect_hosts: Vec<String>,
     ) -> Result<Self, UpdateError> {
         if !valid_https_url(&allowed_origin)
             || allowed_origin.path() != "/"
@@ -174,6 +213,7 @@ impl ArtifactFileDownloader {
         Ok(Self {
             transport,
             allowed_origin,
+            allowed_redirect_hosts,
         })
     }
 
@@ -217,15 +257,15 @@ impl ArtifactFileDownloader {
         let response = response?;
         let (mut staged, facts) = staged_result?;
 
-        if response.final_url.origin() != self.allowed_origin.origin() {
-            return Err(UpdateError::ArtifactOrigin);
-        }
-        if response.redirected
-            || response.final_url.as_str() != url.as_str()
-            || (300..400).contains(&response.status)
-        {
-            return Err(UpdateError::ArtifactRedirect);
-        }
+        validate_final_response(
+            &url,
+            &self.allowed_origin,
+            &self.allowed_redirect_hosts,
+            &response.final_url,
+            response.redirected,
+            response.status,
+            false,
+        )?;
         if response.status != reqwest::StatusCode::OK.as_u16() {
             return Err(UpdateError::ArtifactHttpStatus {
                 status: response.status,
@@ -459,7 +499,7 @@ mod reqwest_loopback_tests {
                 )
                 .expect("write response");
         });
-        let transport = ReqwestFileTransport::new().expect("transport");
+        let transport = ReqwestFileTransport::no_redirects().expect("transport");
         let mut sink = Collect(Vec::new());
         let result = runtime().block_on(transport.get(&url, 16, &mut sink));
         assert_eq!(result.expect("HTTP status response").status, 404);
@@ -474,7 +514,7 @@ mod reqwest_loopback_tests {
                 .write_all(b"HTTP/1.1 302 Found\r\nLocation: /elsewhere\r\nContent-Length: 0\r\nConnection: close\r\n\r\n")
                 .expect("write redirect");
         });
-        let transport = ReqwestFileTransport::new().expect("transport");
+        let transport = ReqwestFileTransport::no_redirects().expect("transport");
         let mut sink = Collect(Vec::new());
         let response = runtime()
             .block_on(transport.get(&url, 16, &mut sink))
@@ -493,7 +533,7 @@ mod reqwest_loopback_tests {
                 .write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 9\r\nConnection: close\r\n\r\n")
                 .expect("write headers");
         });
-        let transport = ReqwestFileTransport::new().expect("transport");
+        let transport = ReqwestFileTransport::no_redirects().expect("transport");
         let mut sink = Collect(Vec::new());
         let error = runtime()
             .block_on(transport.get(&url, 8, &mut sink))
@@ -524,7 +564,7 @@ mod reqwest_loopback_tests {
                 "transport did not deliver the first chunk before body completion"
             );
         });
-        let transport = ReqwestFileTransport::new().expect("transport");
+        let transport = ReqwestFileTransport::no_redirects().expect("transport");
         struct SignalSink(Arc<AtomicBool>);
         impl ChunkSink for SignalSink {
             fn push<'a>(
@@ -552,7 +592,7 @@ mod reqwest_loopback_tests {
                 )
                 .expect("write truncated body");
         });
-        let transport = ReqwestFileTransport::new().expect("transport");
+        let transport = ReqwestFileTransport::no_redirects().expect("transport");
         let mut sink = Collect(Vec::new());
         let error = runtime()
             .block_on(transport.get(&url, 16, &mut sink))

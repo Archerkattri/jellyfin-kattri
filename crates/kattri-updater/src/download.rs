@@ -14,9 +14,9 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use reqwest::Url;
-use reqwest::redirect::Policy;
 use sha2::{Digest, Sha256};
 
+use crate::redirect::{build_redirect_policy, normalize_redirect_hosts, validate_final_response};
 use crate::{UpdateError, VerifiedManifest, verify::verify_artifact_bytes};
 
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(10);
@@ -48,21 +48,29 @@ pub trait ArtifactTransport: Send + Sync {
     ) -> Pin<Box<dyn Future<Output = Result<ArtifactResponse, UpdateError>> + Send + 'a>>;
 }
 
-/// Reqwest transport with redirects disabled and bounded connection, body reads and total time.
+/// Reqwest transport with bounded connection, body reads and total time, and optional allow-listed redirects.
 struct ReqwestArtifactTransport {
     client: reqwest::Client,
+    allow_redirects: bool,
 }
 
 impl ReqwestArtifactTransport {
-    fn new() -> Result<Self, UpdateError> {
+    fn new(allowed_origin: Url, allowed_redirect_hosts: Vec<String>) -> Result<Self, UpdateError> {
+        let allow_redirects = !allowed_redirect_hosts.is_empty();
         let client = reqwest::Client::builder()
-            .redirect(Policy::none())
+            .redirect(build_redirect_policy(
+                allowed_origin,
+                allowed_redirect_hosts,
+            ))
             .connect_timeout(CONNECT_TIMEOUT)
             .read_timeout(READ_TIMEOUT)
             .timeout(TOTAL_TIMEOUT)
             .build()
             .map_err(|_| UpdateError::ArtifactTransport)?;
-        Ok(Self { client })
+        Ok(Self {
+            client,
+            allow_redirects,
+        })
     }
 }
 
@@ -83,7 +91,9 @@ impl ArtifactTransport for ReqwestArtifactTransport {
             let final_url = response.url().clone();
             let redirected = status.is_redirection() || final_url.as_str() != url.as_str();
 
-            if redirected || status.as_u16() != reqwest::StatusCode::OK.as_u16() {
+            if (!self.allow_redirects && redirected)
+                || status.as_u16() != reqwest::StatusCode::OK.as_u16()
+            {
                 return Ok(ArtifactResponse {
                     status: status.as_u16(),
                     final_url,
@@ -128,19 +138,40 @@ fn append_bounded(body: &mut Vec<u8>, chunk: &[u8], limit: u64) -> Result<(), Up
 pub struct ArtifactDownloader {
     transport: Arc<dyn ArtifactTransport>,
     allowed_origin: Url,
+    allowed_redirect_hosts: Vec<String>,
 }
 
 impl ArtifactDownloader {
     /// Build the production transport for a configured origin such as `https://updates.example`.
     pub fn reqwest(allowed_origin: &str) -> Result<Self, UpdateError> {
+        Self::reqwest_with_redirects(allowed_origin, &[])
+    }
+
+    /// Build the production transport allowing up to [`crate::redirect::MAX_REDIRECT_HOPS`] HTTPS
+    /// redirects onto `allowed_redirect_hosts` (for example GitHub Releases).
+    pub fn reqwest_with_redirects(
+        allowed_origin: &str,
+        allowed_redirect_hosts: &[&str],
+    ) -> Result<Self, UpdateError> {
         let origin = parse_origin(allowed_origin)?;
-        Self::with_transport(Arc::new(ReqwestArtifactTransport::new()?), origin)
+        let hosts = normalize_redirect_hosts(allowed_redirect_hosts, &UpdateError::ArtifactOrigin)?;
+        let transport = ReqwestArtifactTransport::new(origin.clone(), hosts.clone())?;
+        Self::with_transport_and_redirects(Arc::new(transport), origin, hosts)
     }
 
     /// Build with an injected transport. Used by tests to run without a network.
     pub fn with_transport(
         transport: Arc<dyn ArtifactTransport>,
         allowed_origin: Url,
+    ) -> Result<Self, UpdateError> {
+        Self::with_transport_and_redirects(transport, allowed_origin, Vec::new())
+    }
+
+    /// Build with an injected transport and an explicit redirect host allow-list.
+    pub fn with_transport_and_redirects(
+        transport: Arc<dyn ArtifactTransport>,
+        allowed_origin: Url,
+        allowed_redirect_hosts: Vec<String>,
     ) -> Result<Self, UpdateError> {
         if !is_https_url(&allowed_origin)
             || allowed_origin.path() != "/"
@@ -151,6 +182,7 @@ impl ArtifactDownloader {
         Ok(Self {
             transport,
             allowed_origin,
+            allowed_redirect_hosts,
         })
     }
 
@@ -183,15 +215,15 @@ impl ArtifactDownloader {
         }
 
         let response = self.transport.get(&url, artifact.size_bytes).await?;
-        if response.final_url.origin() != self.allowed_origin.origin() {
-            return Err(UpdateError::ArtifactOrigin);
-        }
-        if response.redirected || response.final_url.as_str() != url.as_str() {
-            return Err(UpdateError::ArtifactRedirect);
-        }
-        if (300..400).contains(&response.status) {
-            return Err(UpdateError::ArtifactRedirect);
-        }
+        validate_final_response(
+            &url,
+            &self.allowed_origin,
+            &self.allowed_redirect_hosts,
+            &response.final_url,
+            response.redirected,
+            response.status,
+            false,
+        )?;
         if response.status != reqwest::StatusCode::OK.as_u16() {
             return Err(UpdateError::ArtifactHttpStatus {
                 status: response.status,

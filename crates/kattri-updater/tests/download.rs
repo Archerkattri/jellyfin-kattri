@@ -282,3 +282,59 @@ fn an_artifact_above_the_in_memory_floor_asks_for_a_manual_install() {
         "nothing may be downloaded for a refused size"
     );
 }
+
+#[test]
+fn an_allowlisted_github_redirect_succeeds_and_foreign_host_fails() {
+    let github_origin = Url::parse("https://github.com/").expect("origin");
+    let github_asset_url =
+        "https://github.com/Archerkattri/jellyfin-kattri/releases/download/v1.0.7/kattri.msi";
+    let cdn_url = Url::parse(
+        "https://release-assets.githubusercontent.com/github-production-release-asset/1",
+    )
+    .expect("cdn");
+
+    let allowed = ArtifactDownloader::with_transport_and_redirects(
+        Arc::new(Fake {
+            response: ArtifactResponse {
+                status: 200,
+                final_url: cdn_url,
+                redirected: true,
+                body: ARTIFACT.to_vec(),
+            },
+            seen_url: std::sync::Mutex::new(None),
+            seen_limit: std::sync::Mutex::new(None),
+        }),
+        github_origin.clone(),
+        vec!["release-assets.githubusercontent.com".to_owned()],
+    )
+    .expect("downloader");
+    let bytes = fetch(
+        &allowed,
+        &manifest_value(github_asset_url, &artifact_sha(), ARTIFACT.len() as u64),
+    )
+    .expect("allowlisted redirect succeeds");
+    assert_eq!(bytes, ARTIFACT);
+
+    let foreign = ArtifactDownloader::with_transport_and_redirects(
+        Arc::new(Fake {
+            response: ArtifactResponse {
+                status: 200,
+                final_url: Url::parse("https://evil.example/kattri.msi").expect("evil"),
+                redirected: true,
+                body: ARTIFACT.to_vec(),
+            },
+            seen_url: std::sync::Mutex::new(None),
+            seen_limit: std::sync::Mutex::new(None),
+        }),
+        github_origin,
+        vec!["release-assets.githubusercontent.com".to_owned()],
+    )
+    .expect("downloader");
+    assert_eq!(
+        fetch(
+            &foreign,
+            &manifest_value(github_asset_url, &artifact_sha(), ARTIFACT.len() as u64),
+        ),
+        Err(UpdateError::ArtifactOrigin)
+    );
+}
