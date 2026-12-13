@@ -132,9 +132,9 @@ echo "==> mpv $MPV_TAG (libmpv only, -Dgpl=false)"
 clone https://github.com/mpv-player/mpv "$MPV_TAG" "$MPV_COMMIT" "$WORK/mpv"
 # mpv v0.41.0 unconditionally compiles player/clipboard/clipboard-mac.m whenever cocoa is enabled,
 # even though it requires osdep/mac/swift.h from -Dswift-build=enabled. Gate it on HAVE_SWIFT.
-python3 - "$WORK/mpv/meson.build" "$WORK/mpv/player/clipboard/clipboard.c" <<'PY'
+python3 - "$WORK/mpv/meson.build" "$WORK/mpv/player/clipboard/clipboard.c" "$WORK/mpv/input/input.c" "$WORK/mpv/player/main.c" <<'PY'
 import sys
-meson_path, clip_path = sys.argv[1], sys.argv[2]
+meson_path, clip_path, input_path, main_path = sys.argv[1:5]
 with open(meson_path, "r", encoding="utf-8") as f:
     meson = f.read()
 old_meson = "                     'osdep/mac/app_bridge.m',\n                     'player/clipboard/clipboard-mac.m')"
@@ -156,6 +156,14 @@ assert old_clip in clip, "expected HAVE_COCOA in clipboard.c"
 clip = clip.replace(old_clip, new_clip, 1)
 with open(clip_path, "w", encoding="utf-8") as f:
     f.write(clip)
+
+for path in (input_path, main_path):
+    with open(path, "r", encoding="utf-8") as f:
+        src = f.read()
+    assert "#if HAVE_COCOA\n" in src, f"expected #if HAVE_COCOA in {path}"
+    src = src.replace("#if HAVE_COCOA\n", "#if HAVE_COCOA && HAVE_SWIFT\n")
+    with open(path, "w", encoding="utf-8") as f:
+        f.write(src)
 PY
 # The host supplies its own window. Leave mpv's Swift frontend out so it cannot
 # introduce Swift runtime symbols unavailable on our minimum macOS version.
@@ -187,6 +195,25 @@ lipo -archs "$OUT/libmpv.2.dylib"
 nm -gU "$OUT/libmpv.2.dylib" | grep '_mpv_create$' >/dev/null || { echo "error: mpv_create is not exported" >&2; exit 1; }
 nm -gU "$OUT/libmpv.2.dylib" | grep '_mpv_render_context_create$' >/dev/null \
   || { echo "error: the render API is not exported" >&2; exit 1; }
+if xcrun dyld_info -imports "$OUT/libmpv.2.dylib" | grep -E '_cocoa_' >/dev/null; then
+  echo "error: libmpv has unresolved cocoa_* Swift symbols" >&2
+  xcrun dyld_info -imports "$OUT/libmpv.2.dylib" | grep -E '_cocoa_' >&2
+  exit 1
+fi
+python3 - "$OUT/libmpv.2.dylib" <<'PY'
+import ctypes, sys
+lib = ctypes.CDLL(sys.argv[1])
+lib.mpv_create.restype = ctypes.c_void_p
+lib.mpv_initialize.argtypes = [ctypes.c_void_p]
+lib.mpv_initialize.restype = ctypes.c_int
+lib.mpv_terminate_destroy.argtypes = [ctypes.c_void_p]
+mpv = lib.mpv_create()
+assert mpv, "mpv_create returned null"
+rc = lib.mpv_initialize(mpv)
+lib.mpv_terminate_destroy(mpv)
+assert rc == 0, f"mpv_initialize failed with {rc}"
+print("mpv_initialize smoke check: ok")
+PY
 strip -x "$OUT/libmpv.2.dylib"
 
 {
