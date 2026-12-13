@@ -67,6 +67,11 @@
   </screenshots>
 
   <releases>
+    <release version="1.0.7" date="2026-12-13">
+      <description>
+        <p>Swift-free macOS libmpv for macOS 13+ compatibility, FFmpeg HTTP protocol support in macOS and Linux libmpv for loopback relay playback, Linux NVDEC hardware decoding, case-insensitive HTTP Content-Range download resume, and updated wasmtime/serde_json dependencies.</p>
+      </description>
+    </release>
     <release version="1.0.3" date="2026-12-01">
       <description>
         <p>Local playlist management, a manual release-metadata check, updater download hardening, poster-card library and search layouts, and a wide two-pane Settings page.</p>

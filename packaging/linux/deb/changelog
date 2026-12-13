@@ -1,3 +1,13 @@
+kattri (1.0.7-1) unstable; urgency=medium
+
+  * Build macOS libmpv without the Swift runtime for macOS 13+ compatibility.
+  * Enable FFmpeg HTTP protocol in macOS and Linux libmpv for loopback relay playback.
+  * Enable FFmpeg NVDEC hardware decoding in Linux libmpv.
+  * Accept case-insensitive bytes range units in Content-Range download resume.
+  * Update wasmtime to 50.0.4 and serde_json to 1.0.157.
+
+ -- Kattri maintainers <maintainers@kattri.invalid>  Sun, 13 Dec 2026 05:00:00 +0000
+
 kattri (1.0.6-1) unstable; urgency=medium
 
   * Improve home shelves, artwork caching, and episode navigation.

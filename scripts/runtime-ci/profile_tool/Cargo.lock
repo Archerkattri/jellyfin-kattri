@@ -47,7 +47,7 @@ dependencies = [
 
 [[package]]
 name = "kattri-guard"
-version = "1.0.6"
+version = "1.0.7"
 
 [[package]]
 name = "kattri-runtime-ci-profile"
@@ -59,7 +59,7 @@ dependencies = [
 
 [[package]]
 name = "kattri-settings"
-version = "1.0.6"
+version = "1.0.7"
 dependencies = [
  "kattri-guard",
  "serde",
