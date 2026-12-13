@@ -130,12 +130,14 @@ meson_static "$WORK/libplacebo" -Ddemos=false -Dtests=false -Dbench=false -Dvulk
 
 echo "==> mpv $MPV_TAG (libmpv only, -Dgpl=false)"
 clone https://github.com/mpv-player/mpv "$MPV_TAG" "$MPV_COMMIT" "$WORK/mpv"
+# The host supplies its own window. Leave mpv's Swift frontend out so it cannot
+# introduce Swift runtime symbols unavailable on our minimum macOS version.
 meson setup "$WORK/mpv/build" "$WORK/mpv" --prefix="$PREFIX" --libdir=lib --buildtype=release \
   -Dlibmpv=true -Dcplayer=false -Dgpl=false -Dtests=false -Dmanpage-build=disabled \
   -Dlua=disabled -Djavascript=disabled -Dlcms2=disabled -Dvulkan=disabled \
   -Dlibarchive=disabled -Drubberband=disabled -Dzimg=disabled -Duchardet=disabled \
   -Dzlib=disabled -Dgl=enabled -Dcocoa=enabled -Dgl-cocoa=enabled -Dmacos-cocoa-cb=disabled \
-  -Dmacos-media-player=disabled -Dmacos-touchbar=disabled -Dswift-build=enabled \
+  -Dmacos-media-player=disabled -Dmacos-touchbar=disabled -Dswift-build=disabled \
   -Dcoreaudio=enabled -Dvideotoolbox-gl=enabled
 ninja -C "$WORK/mpv/build" install
 
@@ -146,6 +148,10 @@ echo "==> verify"
 install -m 644 "$LIB" "$OUT/libmpv.2.dylib"
 install_name_tool -id "@rpath/libmpv.2.dylib" "$OUT/libmpv.2.dylib"
 otool -L "$OUT/libmpv.2.dylib"
+if otool -L "$OUT/libmpv.2.dylib" | grep 'libswift' >/dev/null; then
+  echo "error: libmpv must not link against the Swift runtime" >&2
+  exit 1
+fi
 if otool -L "$OUT/libmpv.2.dylib" | tail -n +2 | grep -vE '^\s*(/usr/lib/|/System/Library/|@rpath/libmpv)'; then
   echo "error: libmpv depends on a library outside the system" >&2
   exit 1
@@ -158,7 +164,7 @@ strip -x "$OUT/libmpv.2.dylib"
 
 {
   echo "arch: $ARCH  deployment target: $MACOSX_DEPLOYMENT_TARGET"
-  echo "mpv $MPV_TAG ($MPV_COMMIT) -Dgpl=false"
+  echo "mpv $MPV_TAG ($MPV_COMMIT) -Dgpl=false -Dswift-build=disabled"
   echo "FFmpeg $FFMPEG_TAG ($FFMPEG_COMMIT) LGPL 2.1 or later, static"
   echo "libplacebo $PLACEBO_TAG ($PLACEBO_COMMIT) static"
   echo "libass $LIBASS_TAG ($LIBASS_COMMIT) static"
