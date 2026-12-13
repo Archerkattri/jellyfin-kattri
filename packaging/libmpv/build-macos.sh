@@ -130,6 +130,33 @@ meson_static "$WORK/libplacebo" -Ddemos=false -Dtests=false -Dbench=false -Dvulk
 
 echo "==> mpv $MPV_TAG (libmpv only, -Dgpl=false)"
 clone https://github.com/mpv-player/mpv "$MPV_TAG" "$MPV_COMMIT" "$WORK/mpv"
+# mpv v0.41.0 unconditionally compiles player/clipboard/clipboard-mac.m whenever cocoa is enabled,
+# even though it requires osdep/mac/swift.h from -Dswift-build=enabled. Gate it on HAVE_SWIFT.
+python3 - "$WORK/mpv/meson.build" "$WORK/mpv/player/clipboard/clipboard.c" <<'PY'
+import sys
+meson_path, clip_path = sys.argv[1], sys.argv[2]
+with open(meson_path, "r", encoding="utf-8") as f:
+    meson = f.read()
+old_meson = "                     'osdep/mac/app_bridge.m',\n                     'player/clipboard/clipboard-mac.m')"
+new_meson = "                     'osdep/mac/app_bridge.m')"
+assert old_meson in meson, "expected clipboard-mac.m in meson.build"
+meson = meson.replace(old_meson, new_meson, 1)
+old_swift = "if features['cocoa'] and features['swift']"
+new_swift = "if features['cocoa'] and features['swift']\n    sources += files('player/clipboard/clipboard-mac.m')"
+assert old_swift in meson, "expected swift block in meson.build"
+meson = meson.replace(old_swift, new_swift, 1)
+with open(meson_path, "w", encoding="utf-8") as f:
+    f.write(meson)
+
+with open(clip_path, "r", encoding="utf-8") as f:
+    clip = f.read()
+old_clip = "#if HAVE_COCOA\n    &clipboard_backend_mac,"
+new_clip = "#if HAVE_COCOA && HAVE_SWIFT\n    &clipboard_backend_mac,"
+assert old_clip in clip, "expected HAVE_COCOA in clipboard.c"
+clip = clip.replace(old_clip, new_clip, 1)
+with open(clip_path, "w", encoding="utf-8") as f:
+    f.write(clip)
+PY
 # The host supplies its own window. Leave mpv's Swift frontend out so it cannot
 # introduce Swift runtime symbols unavailable on our minimum macOS version.
 meson setup "$WORK/mpv/build" "$WORK/mpv" --prefix="$PREFIX" --libdir=lib --buildtype=release \
