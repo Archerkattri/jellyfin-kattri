@@ -304,7 +304,59 @@ pub fn install_fonts(ctx: &egui::Context) {
             proportional.push(fallback);
         }
     }
+    install_system_fallback_fonts(&mut fonts);
     ctx.set_fonts(fonts);
+}
+
+fn install_system_fallback_fonts(fonts: &mut egui::FontDefinitions) {
+    const MAX_FALLBACK_FONT_BYTES: u64 = 24 * 1024 * 1024;
+    #[cfg(target_os = "windows")]
+    let candidates: &[&str] = &[
+        r"C:\Windows\Fonts\tahoma.ttf",
+        r"C:\Windows\Fonts\segoeui.ttf",
+        r"C:\Windows\Fonts\msyh.ttc",
+        r"C:\Windows\Fonts\YuGothR.ttc",
+    ];
+    #[cfg(target_os = "macos")]
+    let candidates: &[&str] = &[
+        "/System/Library/Fonts/SFArabic.ttf",
+        "/System/Library/Fonts/Supplemental/Arial.ttf",
+        "/System/Library/Fonts/PingFang.ttc",
+        "/System/Library/Fonts/Hiragino Sans GB.ttc",
+    ];
+    #[cfg(all(unix, not(target_os = "macos")))]
+    let candidates: &[&str] = &[
+        "/usr/share/fonts/truetype/noto/NotoSansArabic-Regular.ttf",
+        "/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf",
+        "/usr/share/fonts/opentype/noto/NotoSansCJK-Regular.ttc",
+    ];
+    #[cfg(not(any(target_os = "windows", unix)))]
+    let candidates: &[&str] = &[];
+
+    let mut loaded = 0usize;
+    for (idx, path) in candidates.iter().enumerate() {
+        if loaded >= 2 {
+            break;
+        }
+        let Ok(meta) = std::fs::metadata(path) else {
+            continue;
+        };
+        if meta.len() == 0 || meta.len() > MAX_FALLBACK_FONT_BYTES {
+            continue;
+        }
+        let Ok(bytes) = std::fs::read(path) else {
+            continue;
+        };
+        let key = format!("sys_fallback_{idx}");
+        fonts.font_data.insert(
+            key.clone(),
+            std::sync::Arc::new(egui::FontData::from_owned(bytes)),
+        );
+        if let Some(proportional) = fonts.families.get_mut(&egui::FontFamily::Proportional) {
+            proportional.push(key);
+        }
+        loaded += 1;
+    }
 }
 
 /// Apply the active profile's General settings, including its optional theme colors.

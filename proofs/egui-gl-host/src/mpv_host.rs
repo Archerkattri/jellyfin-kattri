@@ -3865,14 +3865,19 @@ fn track_menu_label(track: &MpvTrack) -> String {
         .filter(|value| !value.trim().is_empty())
         .map(compact_track_text);
     let mut label = match (title, language) {
-        (Some(title), Some(language)) if title != language => format!("{title} ({language})"),
-        (Some(title), _) => title,
-        (None, Some(language)) => language,
-        (None, None) => track
-            .codec
-            .as_deref()
-            .map(compact_track_text)
-            .unwrap_or_else(|| "Track".into()),
+        (Some(title), Some(language)) if title != language => {
+            format!("\u{200E}{title} \u{200E}({language})")
+        }
+        (Some(title), _) => format!("\u{200E}{title}"),
+        (None, Some(language)) => format!("\u{200E}{language}"),
+        (None, None) => format!(
+            "\u{200E}{}",
+            track
+                .codec
+                .as_deref()
+                .map(compact_track_text)
+                .unwrap_or_else(|| "Track".into())
+        ),
     };
     if let Some(codec) = track
         .codec
