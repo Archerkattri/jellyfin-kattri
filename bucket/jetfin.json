@@ -1,18 +1,18 @@
 {
-    "version": "1.0.8",
+    "version": "1.0.9",
     "description": "Jetfin — fast native Rust desktop client for Jellyfin",
     "homepage": "https://github.com/Archerkattri/jetfin",
     "license": "GPL-3.0-only",
     "architecture": {
         "64bit": {
-            "url": "https://github.com/Archerkattri/jetfin/releases/download/v1.0.8/JellyfinKattri-1.0.8-x64-portable.zip",
-            "hash": "7186d6a674363ce2e90f130d28cba2bc484544fffec1a1e9f408725673e2bdd2",
-            "extract_dir": "JellyfinKattri-1.0.8-x64-portable"
+            "url": "https://github.com/Archerkattri/jetfin/releases/download/v1.0.9/JellyfinKattri-1.0.9-x64-portable.zip",
+            "hash": "567967e2b3a6d4fb00ad141bbb0281a5bcd915b83a6b390187fa39161dedbf92",
+            "extract_dir": "JellyfinKattri-1.0.9-x64-portable"
         },
         "arm64": {
-            "url": "https://github.com/Archerkattri/jetfin/releases/download/v1.0.8/JellyfinKattri-1.0.8-arm64-portable.zip",
-            "hash": "a3ebe815bd4562071bbd90dc0b25edd6876064c4cc3310c52c3dd06e41988308",
-            "extract_dir": "JellyfinKattri-1.0.8-arm64-portable"
+            "url": "https://github.com/Archerkattri/jetfin/releases/download/v1.0.9/JellyfinKattri-1.0.9-arm64-portable.zip",
+            "hash": "38fb217f4ef634d55a16c3b748ae20e62e4e5dae5d7633378c4e6f8c6e6fe923",
+            "extract_dir": "JellyfinKattri-1.0.9-arm64-portable"
         }
     },
     "bin": "jellyfin-kattri.exe",
