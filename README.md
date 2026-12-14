@@ -13,9 +13,9 @@
 <p align="center"><strong>Fast native Rust desktop client for Jellyfin — no WebView, libmpv playback.</strong></p>
 
 <p align="center">
-  <a href="https://github.com/Archerkattri/jetfin/releases/download/v1.0.7/JellyfinKattri-1.0.7-x64.msi"><img src="https://img.shields.io/badge/Download-Windows%20(x64)-0078D4?style=for-the-badge&logo=windows&logoColor=white" alt="Windows x64"></a>
-  <a href="https://github.com/Archerkattri/jetfin/releases/download/v1.0.7/kattri-1.0.7-macos-universal.dmg"><img src="https://img.shields.io/badge/Download-macOS%20(Universal)-111111?style=for-the-badge&logo=apple&logoColor=white" alt="macOS Universal"></a>
-  <a href="https://github.com/Archerkattri/jetfin/releases/download/v1.0.7/kattri-1.0.7-linux-x64.AppImage"><img src="https://img.shields.io/badge/Download-Linux%20(AppImage)-FCC624?style=for-the-badge&logo=linux&logoColor=black" alt="Linux AppImage"></a>
+  <a href="https://github.com/Archerkattri/jetfin/releases/download/v1.0.8/JellyfinKattri-1.0.8-x64.msi"><img src="https://img.shields.io/badge/Download-Windows%20(x64)-0078D4?style=for-the-badge&logo=windows&logoColor=white" alt="Windows x64"></a>
+  <a href="https://github.com/Archerkattri/jetfin/releases/download/v1.0.8/kattri-1.0.8-macos-universal.dmg"><img src="https://img.shields.io/badge/Download-macOS%20(Universal)-111111?style=for-the-badge&logo=apple&logoColor=white" alt="macOS Universal"></a>
+  <a href="https://github.com/Archerkattri/jetfin/releases/download/v1.0.8/kattri-1.0.8-linux-x64.AppImage"><img src="https://img.shields.io/badge/Download-Linux%20(AppImage)-FCC624?style=for-the-badge&logo=linux&logoColor=black" alt="Linux AppImage"></a>
 </p>
 
 <p align="center">
@@ -65,15 +65,15 @@ scoop bucket add jetfin https://github.com/Archerkattri/jetfin
 scoop install jetfin/jetfin
 ```
 
-### Direct Downloads (`v1.0.7`)
+### Direct Downloads (`v1.0.8`)
 
 | Platform | Packages |
 | --- | --- |
-| **Windows x64** | [Installer (.msi)](https://github.com/Archerkattri/jetfin/releases/download/v1.0.7/JellyfinKattri-1.0.7-x64.msi) · [Portable (.zip)](https://github.com/Archerkattri/jetfin/releases/download/v1.0.7/JellyfinKattri-1.0.7-x64-portable.zip) |
-| **Windows ARM64** | [Installer (.msi)](https://github.com/Archerkattri/jetfin/releases/download/v1.0.7/JellyfinKattri-1.0.7-arm64.msi) · [Portable (.zip)](https://github.com/Archerkattri/jetfin/releases/download/v1.0.7/JellyfinKattri-1.0.7-arm64-portable.zip) |
-| **Windows Universal** | [Universal (.msi)](https://github.com/Archerkattri/jetfin/releases/download/v1.0.7/JellyfinKattri-1.0.7-universal.msi) |
-| **macOS (Universal)** | [Disk Image (.dmg)](https://github.com/Archerkattri/jetfin/releases/download/v1.0.7/kattri-1.0.7-macos-universal.dmg) · [Installer (.pkg)](https://github.com/Archerkattri/jetfin/releases/download/v1.0.7/JellyfinKattri-1.0.7.pkg) |
-| **Linux x64** | [AppImage](https://github.com/Archerkattri/jetfin/releases/download/v1.0.7/kattri-1.0.7-linux-x64.AppImage) · [.deb](https://github.com/Archerkattri/jetfin/releases/download/v1.0.7/kattri_1.0.7-1_amd64.deb) · [.rpm](https://github.com/Archerkattri/jetfin/releases/download/v1.0.7/kattri-1.0.7-1.x86_64.rpm) · [Flatpak](https://github.com/Archerkattri/jetfin/releases/download/v1.0.7/kattri-1.0.7-linux-x64.flatpak) · [.run](https://github.com/Archerkattri/jetfin/releases/download/v1.0.7/JellyfinKattri-1.0.7-linux.run) |
+| **Windows x64** | [Installer (.msi)](https://github.com/Archerkattri/jetfin/releases/download/v1.0.8/JellyfinKattri-1.0.8-x64.msi) · [Portable (.zip)](https://github.com/Archerkattri/jetfin/releases/download/v1.0.8/JellyfinKattri-1.0.8-x64-portable.zip) |
+| **Windows ARM64** | [Installer (.msi)](https://github.com/Archerkattri/jetfin/releases/download/v1.0.8/JellyfinKattri-1.0.8-arm64.msi) · [Portable (.zip)](https://github.com/Archerkattri/jetfin/releases/download/v1.0.8/JellyfinKattri-1.0.8-arm64-portable.zip) |
+| **Windows Universal** | [Universal (.msi)](https://github.com/Archerkattri/jetfin/releases/download/v1.0.8/JellyfinKattri-1.0.8-universal.msi) |
+| **macOS (Universal)** | [Disk Image (.dmg)](https://github.com/Archerkattri/jetfin/releases/download/v1.0.8/kattri-1.0.8-macos-universal.dmg) · [Installer (.pkg)](https://github.com/Archerkattri/jetfin/releases/download/v1.0.8/JellyfinKattri-1.0.8.pkg) |
+| **Linux x64** | [AppImage](https://github.com/Archerkattri/jetfin/releases/download/v1.0.8/kattri-1.0.8-linux-x64.AppImage) · [.deb](https://github.com/Archerkattri/jetfin/releases/download/v1.0.8/kattri_1.0.8-1_amd64.deb) · [.rpm](https://github.com/Archerkattri/jetfin/releases/download/v1.0.8/kattri-1.0.8-1.x86_64.rpm) · [Flatpak](https://github.com/Archerkattri/jetfin/releases/download/v1.0.8/kattri-1.0.8-linux-x64.flatpak) · [.run](https://github.com/Archerkattri/jetfin/releases/download/v1.0.8/JellyfinKattri-1.0.8-linux.run) |
 
 ## Build from source
 

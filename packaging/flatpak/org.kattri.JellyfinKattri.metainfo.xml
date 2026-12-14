@@ -46,27 +46,32 @@
   <screenshots>
     <screenshot type="default">
       <caption>Home screen with continue watching and library rows</caption>
-      <image type="source">https://raw.githubusercontent.com/Archerkattri/jellyfin-kattri/rust-main/assets/screenshots/home.jpg</image>
+      <image type="source">https://raw.githubusercontent.com/Archerkattri/jetfin/rust-main/assets/screenshots/home.jpg</image>
     </screenshot>
     <screenshot>
       <caption>Movies library</caption>
-      <image type="source">https://raw.githubusercontent.com/Archerkattri/jellyfin-kattri/rust-main/assets/screenshots/library.jpg</image>
+      <image type="source">https://raw.githubusercontent.com/Archerkattri/jetfin/rust-main/assets/screenshots/library.jpg</image>
     </screenshot>
     <screenshot>
       <caption>Item details</caption>
-      <image type="source">https://raw.githubusercontent.com/Archerkattri/jellyfin-kattri/rust-main/assets/screenshots/detail.jpg</image>
+      <image type="source">https://raw.githubusercontent.com/Archerkattri/jetfin/rust-main/assets/screenshots/detail.jpg</image>
     </screenshot>
     <screenshot>
       <caption>Player</caption>
-      <image type="source">https://raw.githubusercontent.com/Archerkattri/jellyfin-kattri/rust-main/assets/screenshots/player.jpg</image>
+      <image type="source">https://raw.githubusercontent.com/Archerkattri/jetfin/rust-main/assets/screenshots/player.jpg</image>
     </screenshot>
     <screenshot>
       <caption>Settings</caption>
-      <image type="source">https://raw.githubusercontent.com/Archerkattri/jellyfin-kattri/rust-main/assets/screenshots/settings.jpg</image>
+      <image type="source">https://raw.githubusercontent.com/Archerkattri/jetfin/rust-main/assets/screenshots/settings.jpg</image>
     </screenshot>
   </screenshots>
 
   <releases>
+    <release version="1.0.8" date="2026-12-13">
+      <description>
+        <p>Rebranded to Jetfin with nested-fin icons, ClearLogo hero and detail artwork, LAN/remote server failover, allowlisted GitHub Releases redirects in the updater, and Scoop packaging.</p>
+      </description>
+    </release>
     <release version="1.0.7" date="2026-12-13">
       <description>
         <p>Swift-free macOS libmpv for macOS 13+ compatibility, FFmpeg HTTP protocol support in macOS and Linux libmpv for loopback relay playback, Linux NVDEC hardware decoding, case-insensitive HTTP Content-Range download resume, and updated wasmtime/serde_json dependencies.</p>
