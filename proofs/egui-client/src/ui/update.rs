@@ -16,7 +16,7 @@ use kattri_updater::{Channel, Keyring};
 
 use crate::app::KattriApp;
 use crate::theme::Palette;
-use crate::worker::update::{ApplyRequest, ReleaseCheckStatus, UpdateStatus};
+use crate::worker::update::{ApplyRequest, ReleaseCheckStatus, ReleaseInstallStatus, UpdateStatus};
 
 const INSTALL_FORM_ID: &str = "kattri_update_install_form";
 
@@ -87,6 +87,7 @@ pub(crate) fn show(ui: &mut Ui, app: &mut KattriApp) {
         app.check_releases();
     }
     ui.label(ui_text(ids::RELEASE_CHECK_HELP));
+    let mut install_clicked = false;
     match &app.update.release_check {
         ReleaseCheckStatus::Idle => {}
         ReleaseCheckStatus::Checking => {
@@ -105,18 +106,44 @@ pub(crate) fn show(ui: &mut Ui, app: &mut KattriApp) {
         ReleaseCheckStatus::Newer {
             version,
             download_url,
+            ..
         } => {
             ui.label(ui_text_args(
                 ids::RELEASE_CHECK_NEWER,
                 &[("version", version)],
             ));
-            if let Some(url) = download_url {
-                ui.hyperlink_to(ui_text(ids::RELEASE_CHECK_DOWNLOAD_LINK), url);
-            }
-            ui.hyperlink_to(
-                ui_text(ids::RELEASE_CHECK_OFFICIAL_LINK),
-                crate::worker::release_check::RELEASE_PAGE_URL,
+            let installing = matches!(
+                app.update.release_install,
+                ReleaseInstallStatus::Installing { .. }
             );
+            ui.horizontal(|ui| {
+                if download_url.is_some()
+                    && ui
+                        .add_enabled(!installing, egui::Button::new("Install now"))
+                        .clicked()
+                {
+                    install_clicked = true;
+                }
+                if let Some(url) = download_url {
+                    ui.hyperlink_to(ui_text(ids::RELEASE_CHECK_DOWNLOAD_LINK), url);
+                }
+                ui.hyperlink_to(
+                    ui_text(ids::RELEASE_CHECK_OFFICIAL_LINK),
+                    crate::worker::release_check::RELEASE_PAGE_URL,
+                );
+            });
+            match &app.update.release_install {
+                ReleaseInstallStatus::Idle => {}
+                ReleaseInstallStatus::Installing { version } => {
+                    ui.label(format!("Downloading and verifying Jetfin {version}…"));
+                }
+                ReleaseInstallStatus::Launched { version } => {
+                    ui.label(format!("Installer launched for Jetfin {version}."));
+                }
+                ReleaseInstallStatus::Failed { reason, .. } => {
+                    ui.label(reason);
+                }
+            }
         }
         ReleaseCheckStatus::Failed { error } => {
             let reason = match error {
@@ -138,6 +165,9 @@ pub(crate) fn show(ui: &mut Ui, app: &mut KattriApp) {
                 &[("reason", reason)],
             ));
         }
+    }
+    if install_clicked {
+        app.install_release();
     }
     let Some(line) = status_line(&app.update.status) else {
         return;

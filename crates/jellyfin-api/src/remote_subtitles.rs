@@ -85,6 +85,16 @@ fn file_format(codec: &str) -> Option<String> {
         .then_some(codec)
 }
 
+/// Normalize a Jellyfin subtitle stream codec into a file extension suitable for
+/// `Stream.{format}` requests and local temp files (e.g. `subrip` -> `srt`, `webvtt` -> `vtt`).
+pub fn subtitle_file_format(codec: &str) -> Option<String> {
+    match file_format(codec)?.as_str() {
+        "subrip" => Some("srt".to_owned()),
+        "webvtt" => Some("vtt".to_owned()),
+        other => Some(other.to_owned()),
+    }
+}
+
 impl JellyfinClient {
     /// Subtitles the server's providers offer for `item_id` in `language` (a three-letter code
     /// such as `eng`), in the server's order (grouped by provider).

@@ -118,6 +118,27 @@ pub struct UpdateState {
     pub(crate) status: UpdateStatus,
     pub(crate) release_check: ReleaseCheckStatus,
     pub(crate) release_request_id: u64,
+    pub(crate) release_install: ReleaseInstallStatus,
+    pub(crate) release_install_request_id: u64,
+    pub(crate) startup_check_done: bool,
+    pub(crate) banner_dismissed: bool,
+    pub(crate) quit_requested: bool,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Default)]
+pub(crate) enum ReleaseInstallStatus {
+    #[default]
+    Idle,
+    Installing {
+        version: String,
+    },
+    Launched {
+        version: String,
+    },
+    Failed {
+        version: String,
+        reason: String,
+    },
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Default)]
@@ -131,6 +152,7 @@ pub(crate) enum ReleaseCheckStatus {
     Newer {
         version: String,
         download_url: Option<String>,
+        sha256_url: Option<String>,
     },
     Failed {
         error: crate::worker::release_check::ReleaseCheckError,
@@ -142,6 +164,42 @@ impl UpdateState {
         self.release_request_id = self.release_request_id.wrapping_add(1);
         self.release_check = ReleaseCheckStatus::Checking;
         self.release_request_id
+    }
+
+    pub(crate) fn begin_release_install(&mut self, version: String) -> u64 {
+        self.release_install_request_id = self.release_install_request_id.wrapping_add(1);
+        self.release_install = ReleaseInstallStatus::Installing { version };
+        self.release_install_request_id
+    }
+
+    pub(crate) fn finish_release_install(
+        &mut self,
+        request_id: u64,
+        version: String,
+        result: Result<
+            crate::worker::release_check::ReleaseInstallOutcome,
+            crate::worker::release_check::ReleaseInstallError,
+        >,
+    ) {
+        if request_id != self.release_install_request_id {
+            return;
+        }
+        match result {
+            Ok(outcome) => {
+                if outcome.should_exit {
+                    self.quit_requested = true;
+                }
+                self.release_install = ReleaseInstallStatus::Launched {
+                    version: outcome.version,
+                };
+            }
+            Err(error) => {
+                self.release_install = ReleaseInstallStatus::Failed {
+                    version,
+                    reason: error.message().to_owned(),
+                };
+            }
+        }
     }
 
     pub(crate) fn finish_release_check(
@@ -164,10 +222,15 @@ impl UpdateState {
             Ok(crate::worker::release_check::ReleaseCheckResult::Newer {
                 latest_version,
                 download_url,
-            }) => ReleaseCheckStatus::Newer {
-                version: latest_version,
-                download_url,
-            },
+                sha256_url,
+            }) => {
+                self.banner_dismissed = false;
+                ReleaseCheckStatus::Newer {
+                    version: latest_version,
+                    download_url,
+                    sha256_url,
+                }
+            }
             Err(error) => ReleaseCheckStatus::Failed { error },
         };
     }
@@ -485,6 +548,7 @@ mod tests {
             Ok(crate::worker::release_check::ReleaseCheckResult::Newer {
                 latest_version: "9.0.0".into(),
                 download_url: None,
+                sha256_url: None,
             }),
         );
         assert_eq!(state.release_check, super::ReleaseCheckStatus::Checking);

@@ -8,7 +8,7 @@ use std::{
 use egui::Key;
 use jellyfin_api::JellyfinTicks;
 use jellyfin_api::{DeviceProfile, device_profile_from_runtime_inventory};
-use jellyfin_egui_client::PlaybackReportSubmitError;
+use jellyfin_egui_client::{DownloadedSubtitle, PlaybackReportSubmitError};
 use jellyfin_playback_relay::{RelayHandle, RelayPlaybackUrl};
 use kattri_client_core::ab_loop::plan_frame_step;
 use kattri_client_core::audio::gapless_audio_option;
@@ -791,6 +791,8 @@ pub(crate) struct ItemLoadSettings<'a> {
     pub(crate) video: &'a VideoSettings,
     pub(crate) series_id: Option<String>,
     pub(crate) language_memory: SeriesLanguageMemory,
+    pub(crate) external_subtitles: Vec<DownloadedSubtitle>,
+    pub(crate) default_embedded_subtitle_ordinal: Option<usize>,
 }
 
 /// Per-item state for segment skip (M2-08) and remembered tracks (M2-10). Reset on each load.
@@ -806,6 +808,12 @@ struct ItemPlaybackState {
     remembered_tracks_applied: bool,
     /// The user's track choice waiting for its libmpv reply: (command id, event).
     pending_track_memory: Vec<(u64, TrackMemoryEvent)>,
+    /// External subtitle files from Jellyfin PlaybackInfo, queued via `sub-add` on load.
+    external_subtitles: Vec<DownloadedSubtitle>,
+    /// Whether an external subtitle was marked as selected by Jellyfin's default index.
+    had_selected_external_subtitle: bool,
+    /// 0-based embedded subtitle ordinal when Jellyfin specifies a default embedded subtitle.
+    default_embedded_subtitle_ordinal: Option<usize>,
 }
 
 struct PendingMediaLoad<T> {
@@ -1584,6 +1592,12 @@ impl<'session> MpvHost<'session> {
                 segment_item_id: Some(report_metadata.item_id.clone()),
                 series_id: load.series_id,
                 language_memory: load.language_memory,
+                had_selected_external_subtitle: load
+                    .external_subtitles
+                    .iter()
+                    .any(|subtitle| subtitle.select),
+                external_subtitles: load.external_subtitles,
+                default_embedded_subtitle_ordinal: load.default_embedded_subtitle_ordinal,
                 ..ItemPlaybackState::default()
             },
             report_metadata: Some(report_metadata),
@@ -1675,6 +1689,16 @@ impl<'session> MpvHost<'session> {
                         self.content_rate_request = session.request_stream_snapshot().ok();
                     }
                     self.request_track_inventory();
+                    for subtitle in std::mem::take(&mut self.item.external_subtitles) {
+                        self.queue_external_subtitle(
+                            session,
+                            &subtitle.path,
+                            subtitle.title.as_deref(),
+                            subtitle.language.as_deref(),
+                            subtitle.select,
+                            false,
+                        );
+                    }
                     self.request_chapter_list();
                     // StartFile cleared the controls. Pause, speed, volume and mute keep their
                     // values across a file load, so mpv sends no change event; read them once so
@@ -2616,29 +2640,37 @@ impl<'session> MpvHost<'session> {
                         .language_memory
                         .choose_subtitle(series, &subtitle_languages)
                 });
-        if let Some(TrackSelection::Track(id)) = audio_choice
-            && inventory.audio_selection() != TrackSelectionState::Track(id)
-        {
-            self.apply_remembered_selection(
-                session,
-                TrackMenuKind::Audio,
-                TrackSelection::Track(id),
-            );
-        }
-        match subtitle_choice {
-            SubtitleChoice::Track(index) => {
-                if let Some((selection, _)) = subtitles.get(index) {
-                    self.apply_remembered_selection(session, TrackMenuKind::Subtitle, *selection);
+        let audio_apply = match audio_choice {
+            Some(TrackSelection::Track(id))
+                if inventory.audio_selection() != TrackSelectionState::Track(id) =>
+            {
+                Some(TrackSelection::Track(id))
+            }
+            _ => None,
+        };
+        let subtitle_apply = match subtitle_choice {
+            SubtitleChoice::Track(index) => subtitles.get(index).map(|(selection, _)| *selection),
+            SubtitleChoice::Off => Some(TrackSelection::Disabled),
+            SubtitleChoice::KeepDefault => {
+                if !self.item.had_selected_external_subtitle
+                    && let Some(ordinal) = self.item.default_embedded_subtitle_ordinal
+                    && let Some(track) = inventory
+                        .subtitle_tracks()
+                        .filter(|track| track.external != Some(true))
+                        .nth(ordinal)
+                    && inventory.subtitle_selection() != TrackSelectionState::Track(track.id)
+                {
+                    Some(TrackSelection::Track(track.id))
+                } else {
+                    None
                 }
             }
-            SubtitleChoice::Off => {
-                self.apply_remembered_selection(
-                    session,
-                    TrackMenuKind::Subtitle,
-                    TrackSelection::Disabled,
-                );
-            }
-            SubtitleChoice::KeepDefault => {}
+        };
+        if let Some(selection) = audio_apply {
+            self.apply_remembered_selection(session, TrackMenuKind::Audio, selection);
+        }
+        if let Some(selection) = subtitle_apply {
+            self.apply_remembered_selection(session, TrackMenuKind::Subtitle, selection);
         }
     }
 
@@ -3230,12 +3262,28 @@ impl<'session> MpvHost<'session> {
         title: Option<&str>,
         language: Option<&str>,
     ) {
-        let (Some(session), Some(path)) = (self.session, path.to_str()) else {
+        let Some(session) = self.session else {
             return;
         };
-        // `sub-add <file> select [<title> [<lang>]]`; an empty title is still sent when only the
-        // language is known, since the arguments are positional.
-        let mut arguments = vec!["sub-add", path, "select"];
+        self.queue_external_subtitle(session, path, title, language, true, true);
+    }
+
+    fn queue_external_subtitle(
+        &mut self,
+        session: &MpvSession,
+        path: &std::path::Path,
+        title: Option<&str>,
+        language: Option<&str>,
+        select: bool,
+        user_choice: bool,
+    ) {
+        let Some(path) = path.to_str() else {
+            return;
+        };
+        // `sub-add <file> <select|cached> [<title> [<lang>]]`; an empty title is still sent when
+        // only the language is known, since the arguments are positional.
+        let mode = if select { "select" } else { "cached" };
+        let mut arguments = vec!["sub-add", path, mode];
         match (
             title.filter(|t| !t.is_empty()),
             language.filter(|l| !l.is_empty()),
@@ -3248,11 +3296,13 @@ impl<'session> MpvHost<'session> {
         match session.command(&arguments) {
             Ok(command_id) => {
                 self.pending_subtitle_add = Some(command_id.get());
-                // The viewer chose this subtitle; a remembered choice must not replace it.
-                self.policy.subtitle_user_choice = true;
+                if user_choice {
+                    // The viewer chose this subtitle; a remembered choice must not replace it.
+                    self.policy.subtitle_user_choice = true;
+                }
                 self.policy.pending_sid_restore = None;
             }
-            Err(error) => tracing::warn!(%error, "downloaded subtitle was not queued"),
+            Err(error) => tracing::warn!(%error, "external subtitle was not queued"),
         }
     }
 

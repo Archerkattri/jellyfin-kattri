@@ -263,6 +263,8 @@ pub fn draw(root: &mut egui::Ui, app: &mut KattriApp, window_width: f32) {
         }
     }
 
+    app.maybe_auto_check_releases();
+
     let nav_focus = egui::Panel::top("topbar")
         .exact_size(64.0)
         .frame(egui::Frame::new().fill(Color32::TRANSPARENT))
@@ -288,6 +290,49 @@ pub fn draw(root: &mut egui::Ui, app: &mut KattriApp, window_width: f32) {
             .exact_size(42.0)
             .frame(egui::Frame::new().fill(colors.panel))
             .show(root, |ui| status::show(ui, app, colors));
+    } else if !app.update.banner_dismissed
+        && let crate::worker::update::ReleaseCheckStatus::Newer {
+            version,
+            download_url: Some(_),
+            ..
+        } = app.update.release_check.clone()
+    {
+        egui::Panel::top("update_available_banner")
+            .exact_size(40.0)
+            .frame(egui::Frame::new().fill(colors.panel))
+            .show(root, |ui| {
+                ui.horizontal_centered(|ui| {
+                    ui.add_space(24.0);
+                    let status_text = match &app.update.release_install {
+                        crate::worker::update::ReleaseInstallStatus::Installing { version } => {
+                            format!("Downloading and verifying Jetfin {version}…")
+                        }
+                        crate::worker::update::ReleaseInstallStatus::Launched { version } => {
+                            format!("Installer launched for Jetfin {version}.")
+                        }
+                        crate::worker::update::ReleaseInstallStatus::Failed { reason, .. } => {
+                            reason.clone()
+                        }
+                        crate::worker::update::ReleaseInstallStatus::Idle => {
+                            format!("Jetfin {version} is available.")
+                        }
+                    };
+                    ui.label(RichText::new(status_text).color(colors.text));
+                    let installing = matches!(
+                        app.update.release_install,
+                        crate::worker::update::ReleaseInstallStatus::Installing { .. }
+                    );
+                    if ui
+                        .add_enabled(!installing, egui::Button::new("Install now"))
+                        .clicked()
+                    {
+                        app.install_release();
+                    }
+                    if ui.button("Dismiss").clicked() {
+                        app.update.banner_dismissed = true;
+                    }
+                });
+            });
     }
 
     let enter_content = move_navigation_focus(&ctx, &nav_focus, app, &mut gamepad_actions);

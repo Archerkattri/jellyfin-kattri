@@ -1020,17 +1020,14 @@ fn general_page(ui: &mut Ui, app: &mut KattriApp, colors: Palette) {
     ui.add_space(12.0);
     settings_card(ui, |ui| {
         subsection_heading(ui, "Updates", colors);
-        ui.add_enabled(
-            false,
-            egui::Checkbox::new(
-                &mut app.settings.settings_mut().updates.check_for_updates,
-                "Check for updates",
-            ),
+        ui.checkbox(
+            &mut app.settings.settings_mut().updates.check_for_updates,
+            "Check for updates on startup",
         );
         muted(
             ui,
             colors,
-            "Unavailable: automatic update checks are not connected yet.",
+            "Checks GitHub Releases on startup for new Jetfin versions.",
             12.0,
         );
     });

@@ -40,7 +40,9 @@ use kattri_client_core::queue::MAX_QUEUE_LEN;
 use kattri_client_core::quick_connect_poll::PollOutcome;
 use kattri_client_core::remote::LocalAction;
 use kattri_downloads::manager::DownloadManager;
-use release_check::{ReleaseCheckError, ReleaseCheckResult};
+use release_check::{
+    ReleaseCheckError, ReleaseCheckResult, ReleaseInstallError, ReleaseInstallOutcome,
+};
 pub(crate) use saved_sign_in::SavedSignInRequest;
 use saved_sign_in::{SavedEntry, SavedSignInStore};
 use update::{ApplyJob, UpdateOutcome};
@@ -151,6 +153,10 @@ pub struct PreparedPlayback {
     quality_selection: Option<(usize, PlaybackInfoResponse)>,
     /// Series GUID for an episode, used by the per-series language memory (M2-10).
     series_id: Option<String>,
+    /// External text subtitle files fetched from Jellyfin for `sub-add` on load.
+    external_subtitles: Vec<DownloadedSubtitle>,
+    /// 0-based embedded subtitle index when Jellyfin specifies a default embedded subtitle.
+    default_embedded_subtitle_ordinal: Option<usize>,
 }
 
 /// Data needed to renegotiate the active item's stream under a new bitrate cap.
@@ -251,6 +257,8 @@ impl PreparedPlayback {
             quality_replacement,
             quality_selection: None,
             series_id: None,
+            external_subtitles: Vec::new(),
+            default_embedded_subtitle_ordinal: None,
         }
     }
 
@@ -301,6 +309,14 @@ impl PreparedPlayback {
 
     pub fn subtitle_stream_index(&self) -> Option<i32> {
         self.report_metadata.subtitle_stream_index
+    }
+
+    pub fn take_external_subtitles(&mut self) -> Vec<DownloadedSubtitle> {
+        std::mem::take(&mut self.external_subtitles)
+    }
+
+    pub fn default_embedded_subtitle_ordinal(&self) -> Option<usize> {
+        self.default_embedded_subtitle_ordinal
     }
 
     pub(crate) fn set_queue_report_context(
@@ -457,6 +473,11 @@ pub enum WorkerEvent {
     ReleaseCheckFinished {
         request_id: u64,
         result: Result<ReleaseCheckResult, ReleaseCheckError>,
+    },
+    ReleaseInstallFinished {
+        request_id: u64,
+        version: String,
+        result: Result<ReleaseInstallOutcome, ReleaseInstallError>,
     },
     CheckingServer {
         request_id: u64,
@@ -1897,6 +1918,12 @@ pub(crate) enum WorkerCommand {
     CheckLatestRelease {
         request_id: u64,
     },
+    InstallRelease {
+        request_id: u64,
+        version: String,
+        download_url: String,
+        sha256_url: Option<String>,
+    },
     Shutdown,
 }
 
@@ -3124,6 +3151,22 @@ impl ApiWorker {
     pub(crate) fn check_latest_release(&self, request_id: u64) -> Result<(), WorkerSubmitError> {
         self.commands
             .send(WorkerCommand::CheckLatestRelease { request_id })
+    }
+
+    /// Download, verify, and launch a GitHub Release installer.
+    pub(crate) fn install_release(
+        &self,
+        request_id: u64,
+        version: String,
+        download_url: String,
+        sha256_url: Option<String>,
+    ) -> Result<(), WorkerSubmitError> {
+        self.commands.send(WorkerCommand::InstallRelease {
+            request_id,
+            version,
+            download_url,
+            sha256_url,
+        })
     }
 
     /// Queue a rollback. Only the user asking for it reaches this.
@@ -6497,19 +6540,43 @@ async fn execute_command(
                             )
                             .await
                         }
-                        None => prepare_playback(PlaybackPreparation {
-                            client: Some(client),
-                            session: Some(session),
-                            cached: quality_info_cache.as_ref().filter(|cached| cached.request_id == negotiation_id).or(playback_info_cache.as_ref()),
-                            negotiation_id,
-                            item_id: &item_id,
-                            source_index,
-                            play_method,
-                            start_time_ticks,
-                            burn_in_subtitles,
-                            subtitle_stream_index_override: None,
-                            relay_http: &mut relay_http,
-                        }),
+                        None => {
+                            let mut prepared = prepare_playback(PlaybackPreparation {
+                                client: Some(client),
+                                session: Some(session),
+                                cached: quality_info_cache
+                                    .as_ref()
+                                    .filter(|cached| cached.request_id == negotiation_id)
+                                    .or(playback_info_cache.as_ref()),
+                                negotiation_id,
+                                item_id: &item_id,
+                                source_index,
+                                play_method,
+                                start_time_ticks,
+                                burn_in_subtitles,
+                                subtitle_stream_index_override: None,
+                                relay_http: &mut relay_http,
+                            });
+                            if let Ok(ref mut playback) = prepared
+                                && let Some(cached) = quality_info_cache
+                                    .as_ref()
+                                    .filter(|cached| cached.request_id == negotiation_id)
+                                    .or(playback_info_cache.as_ref())
+                                && let Some(media_source) = cached.response.media_sources.get(source_index)
+                            {
+                                attach_playback_external_subtitles(
+                                    client,
+                                    session,
+                                    &item_id,
+                                    media_source,
+                                    media_source.default_subtitle_stream_index,
+                                    burn_in_subtitles && play_method == PlayMethod::Transcode,
+                                    playback,
+                                )
+                                .await;
+                            }
+                            prepared
+                        }
                     },
                     _ => Err("Connect to a Jellyfin server before starting playback.".into()),
                 };
@@ -7704,6 +7771,29 @@ async fn execute_command(
                 )
                 .await;
             }
+            WorkerCommand::InstallRelease {
+                request_id,
+                version,
+                download_url,
+                sha256_url,
+            } => {
+                let result = release_check::download_and_launch_release(
+                    &version,
+                    &download_url,
+                    sha256_url.as_deref(),
+                )
+                .await;
+                send_event(
+                    events,
+                    ctx,
+                    WorkerEvent::ReleaseInstallFinished {
+                        request_id,
+                        version,
+                        result,
+                    },
+                )
+                .await;
+            }
             WorkerCommand::Shutdown => (),
         }
     }
@@ -7857,6 +7947,7 @@ pub struct DownloadedSubtitle {
     pub path: PathBuf,
     pub title: Option<String>,
     pub language: Option<String>,
+    pub select: bool,
 }
 
 /// How often the stream list is read again while the server is still saving a download.
@@ -7930,6 +8021,7 @@ async fn download_remote_subtitle(
                 path,
                 title: stream.title,
                 language: stream.language,
+                select: true,
             });
         }
     }
@@ -9234,7 +9326,132 @@ fn prepare_playback(preparation: PlaybackPreparation<'_>) -> Result<PreparedPlay
         subtitle_replacement: false,
         quality_replacement: false,
         quality_selection: None,
+        external_subtitles: Vec::new(),
+        default_embedded_subtitle_ordinal: (!cached.is_audio && burn_in.is_none())
+            .then(|| embedded_subtitle_ordinal(media_source, subtitle_stream_index))
+            .flatten(),
     })
+}
+
+fn is_external_text_subtitle(stream: &jellyfin_api::MediaStreamInfo) -> bool {
+    if stream.stream_type.as_deref() != Some("Subtitle") {
+        return false;
+    }
+    let external = stream.is_external || stream.delivery_method.as_deref() == Some("External");
+    if !external {
+        return false;
+    }
+    if stream.is_text_subtitle_stream {
+        return true;
+    }
+    stream
+        .codec
+        .as_deref()
+        .and_then(jellyfin_api::subtitle_file_format)
+        .is_some_and(|codec| {
+            matches!(
+                codec.as_str(),
+                "srt" | "ass" | "ssa" | "vtt" | "smi" | "ttml"
+            )
+        })
+}
+
+fn embedded_subtitle_ordinal(
+    media_source: &jellyfin_api::MediaSourceInfo,
+    target_stream_index: Option<i32>,
+) -> Option<usize> {
+    let target = target_stream_index?;
+    let streams = media_source.media_streams.as_deref()?;
+    let mut ordinal = 0usize;
+    for stream in streams {
+        if stream.stream_type.as_deref() != Some("Subtitle") {
+            continue;
+        }
+        let external = stream.is_external || stream.delivery_method.as_deref() == Some("External");
+        if external {
+            continue;
+        }
+        if stream.index == Some(target) {
+            return Some(ordinal);
+        }
+        ordinal += 1;
+    }
+    None
+}
+
+async fn attach_playback_external_subtitles(
+    client: &JellyfinClient,
+    session: &Session,
+    item_id: &str,
+    media_source: &jellyfin_api::MediaSourceInfo,
+    target_subtitle_stream_index: Option<i32>,
+    burn_in_active: bool,
+    playback: &mut PreparedPlayback,
+) {
+    let Some(source_id) = media_source.id.as_deref() else {
+        return;
+    };
+    let Some(streams) = media_source.media_streams.as_deref() else {
+        return;
+    };
+    const MAX_PLAYBACK_EXTERNAL_SUBTITLES: usize = 16;
+    for stream in streams
+        .iter()
+        .filter(|stream| is_external_text_subtitle(stream))
+        .take(MAX_PLAYBACK_EXTERNAL_SUBTITLES)
+    {
+        let Some(index) = stream.index.filter(|index| *index >= 0) else {
+            continue;
+        };
+        let Some(codec) = stream
+            .codec
+            .as_deref()
+            .and_then(jellyfin_api::subtitle_file_format)
+        else {
+            continue;
+        };
+        let item_stream = jellyfin_api::ItemSubtitleStream {
+            media_source_id: source_id.to_owned(),
+            index,
+            codec: codec.clone(),
+            language: stream.language.clone(),
+            title: stream
+                .display_title
+                .clone()
+                .or_else(|| stream.title.clone()),
+            is_external: true,
+            is_text: true,
+        };
+        let bytes = match client
+            .subtitle_stream_file(session, item_id, &item_stream)
+            .await
+        {
+            Ok(bytes) => bytes,
+            Err(error) => {
+                tracing::debug!(%error, index, "external playback subtitle could not be fetched");
+                continue;
+            }
+        };
+        let name = format!(
+            "{}-{}-{}.{}",
+            safe_file_part(item_id),
+            safe_file_part(source_id),
+            index,
+            codec
+        );
+        let written = tokio::task::spawn_blocking(move || write_subtitle_file(&name, &bytes))
+            .await
+            .ok()
+            .flatten();
+        if let Some(path) = written {
+            playback.external_subtitles.push(DownloadedSubtitle {
+                path,
+                title: item_stream.title,
+                language: item_stream.language,
+                select: !burn_in_active && target_subtitle_stream_index == Some(index),
+            });
+        }
+    }
 }
 
 async fn prepare_transcoded_subtitle_replacement(
@@ -9477,6 +9694,18 @@ async fn prepare_quality_replacement(
         relay_http,
     })
     .map_err(|_| ApiError::InvalidResponse)?;
+    if let Some(media_source) = rebuilt.response.media_sources.get(source_index) {
+        attach_playback_external_subtitles(
+            client,
+            session,
+            &item_id,
+            media_source,
+            subtitle_stream_index,
+            burn_in_subtitles && method == PlayMethod::Transcode,
+            &mut playback,
+        )
+        .await;
+    }
     playback.set_resume_position_ticks(start_time_ticks);
     playback.quality_replacement = true;
     playback.quality_selection = Some((source_index, rebuilt.response.clone()));

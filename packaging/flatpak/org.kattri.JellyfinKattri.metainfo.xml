@@ -67,6 +67,11 @@
   </screenshots>
 
   <releases>
+    <release version="1.0.9" date="2026-12-13">
+      <description>
+        <p>Load external Jellyfin text subtitles and honor default subtitle stream selection; enable automatic startup update checks and one-click SHA-256-verified Install now.</p>
+      </description>
+    </release>
     <release version="1.0.8" date="2026-12-13">
       <description>
         <p>Rebranded to Jetfin with nested-fin icons, ClearLogo hero and detail artwork, LAN/remote server failover, allowlisted GitHub Releases redirects in the updater, and Scoop packaging.</p>

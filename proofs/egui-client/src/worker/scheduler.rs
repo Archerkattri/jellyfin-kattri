@@ -245,6 +245,15 @@ impl WorkerCommand {
                 request_id: *request_id,
                 result: Err(super::release_check::ReleaseCheckError::Network),
             }),
+            Self::InstallRelease {
+                request_id,
+                version,
+                ..
+            } => Some(WorkerEvent::ReleaseInstallFinished {
+                request_id: *request_id,
+                version: version.clone(),
+                result: Err(super::release_check::ReleaseInstallError::Network),
+            }),
             // These are local idempotent barriers; disconnect also clears their secret.
             Self::QuickConnectCancel { .. } | Self::Disconnect { .. } | Self::Shutdown => None,
             _ => None,

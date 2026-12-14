@@ -1,3 +1,10 @@
+kattri (1.0.9-1) unstable; urgency=medium
+
+  * Fetch and load external Jellyfin text subtitles (SRT/ASS/VTT) and apply default subtitle stream selection.
+  * Enable automatic startup update checks, in-app update banner, and one-click SHA-256-verified Install now.
+
+ -- Kattri maintainers <maintainers@kattri.invalid>  Mon, 14 Dec 2026 02:00:00 +0000
+
 kattri (1.0.8-1) unstable; urgency=medium
 
   * Rebrand to Jetfin with nested-fin icons and optional Jetfin/Jellyfin brand toggle.

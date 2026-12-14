@@ -805,11 +805,12 @@ impl<'session> GlHost<'session> {
         debug_harness::inject(&mut input, &self.window, &self.egui);
         // The picker closes this window once the replacement process has started. egui-winit
         // reports that request as a viewport input event, not as a window event.
-        if input
-            .viewport()
-            .events
-            .iter()
-            .any(|event| matches!(event, egui::ViewportEvent::Close))
+        if self.kattri_app.take_quit_for_update()
+            || input
+                .viewport()
+                .events
+                .iter()
+                .any(|event| matches!(event, egui::ViewportEvent::Close))
         {
             self.begin_close();
             if self.advance_close() {
@@ -1675,7 +1676,7 @@ impl<'session> GlHost<'session> {
         for action in self.kattri_app.take_player_intents() {
             self.mpv.apply_remote_action(action);
         }
-        if let Some(playback) = self.kattri_app.take_prepared_playback() {
+        if let Some(mut playback) = self.kattri_app.take_prepared_playback() {
             let playback_generation = self.kattri_app.playback_start_generation();
             let subtitle_replacement = playback.is_subtitle_replacement();
             let quality_replacement = playback.is_quality_replacement();
@@ -1689,6 +1690,8 @@ impl<'session> GlHost<'session> {
             #[cfg(debug_assertions)]
             qa_metrics::playback_queued(Instant::now());
             let series_id = playback.series_id().map(str::to_owned);
+            let default_embedded_subtitle_ordinal = playback.default_embedded_subtitle_ordinal();
+            let external_subtitles = playback.take_external_subtitles();
             let replacement_subtitle_stream_index = subtitle_replacement
                 .then(|| playback.subtitle_stream_index())
                 .flatten();
@@ -1706,6 +1709,8 @@ impl<'session> GlHost<'session> {
                     video: self.kattri_app.video_settings(),
                     series_id,
                     language_memory: self.kattri_app.series_language_memory(),
+                    external_subtitles,
+                    default_embedded_subtitle_ordinal,
                 };
                 let result = if let Some(relay) = relay {
                     self.mpv.load_relay(
@@ -1813,6 +1818,8 @@ impl<'session> GlHost<'session> {
                 video: self.kattri_app.video_settings(),
                 series_id: None,
                 language_memory: self.kattri_app.series_language_memory(),
+                external_subtitles: Vec::new(),
+                default_embedded_subtitle_ordinal: None,
             };
             if let Err(error) = self.mpv.load_stream_url(&stream_url, load) {
                 tracing::warn!(error, "stream address was not started");

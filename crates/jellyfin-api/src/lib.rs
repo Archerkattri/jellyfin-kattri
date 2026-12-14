@@ -92,7 +92,7 @@ pub use playlists::{
 pub use quick_connect::{QuickConnectRequest, QuickConnectSecret, QuickConnectStatus};
 pub use remote_subtitles::{
     CultureDto, ItemSubtitleStream, MAX_REMOTE_SUBTITLES, MAX_SUBTITLE_FILE_BYTES,
-    RemoteSubtitleInfo,
+    RemoteSubtitleInfo, subtitle_file_format,
 };
 pub use request_headers::{
     ExtraRequestHeader, MAX_EXTRA_REQUEST_HEADER_BYTES, MAX_EXTRA_REQUEST_HEADER_COUNT,

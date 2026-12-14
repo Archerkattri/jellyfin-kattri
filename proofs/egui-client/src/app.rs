@@ -11455,7 +11455,7 @@ impl KattriApp {
         Ok(request_id)
     }
 
-    /// Check public GitHub Releases metadata on user request. This does not verify or fetch update artifacts.
+    /// Check public GitHub Releases metadata on user request or startup.
     pub fn check_releases(&mut self) {
         let request_id = self.update.begin_release_check();
         let Some(worker) = self.worker.as_ref() else {
@@ -11471,6 +11471,57 @@ impl KattriApp {
                 error: crate::worker::release_check::ReleaseCheckError::Network,
             };
         }
+    }
+
+    pub fn maybe_auto_check_releases(&mut self) {
+        if self.update.startup_check_done {
+            return;
+        }
+        self.update.startup_check_done = true;
+        if self.settings.settings().updates.check_for_updates && self.worker.is_some() {
+            self.check_releases();
+        }
+    }
+
+    /// Download, verify, and launch the latest platform release installer.
+    pub fn install_release(&mut self) {
+        if matches!(
+            self.update.release_install,
+            crate::worker::update::ReleaseInstallStatus::Installing { .. }
+        ) {
+            return;
+        }
+        let crate::worker::update::ReleaseCheckStatus::Newer {
+            version,
+            download_url: Some(download_url),
+            sha256_url,
+        } = self.update.release_check.clone()
+        else {
+            return;
+        };
+        let request_id = self.update.begin_release_install(version.clone());
+        let Some(worker) = self.worker.as_ref() else {
+            self.update.finish_release_install(
+                request_id,
+                version,
+                Err(crate::worker::release_check::ReleaseInstallError::Network),
+            );
+            return;
+        };
+        if worker
+            .install_release(request_id, version.clone(), download_url, sha256_url)
+            .is_err()
+        {
+            self.update.finish_release_install(
+                request_id,
+                version,
+                Err(crate::worker::release_check::ReleaseInstallError::Network),
+            );
+        }
+    }
+
+    pub fn take_quit_for_update(&mut self) -> bool {
+        std::mem::take(&mut self.update.quit_requested)
     }
 
     /// Apply a signed update whose build is already staged on disk (M4-16).
@@ -13106,6 +13157,14 @@ impl KattriApp {
                 WorkerEvent::UpdateFinished { outcome } => self.update.finish(outcome),
                 WorkerEvent::ReleaseCheckFinished { request_id, result } => {
                     self.update.finish_release_check(request_id, result);
+                }
+                WorkerEvent::ReleaseInstallFinished {
+                    request_id,
+                    version,
+                    result,
+                } => {
+                    self.update
+                        .finish_release_install(request_id, version, result);
                 }
                 WorkerEvent::WatchedStateFailed {
                     request_id,
