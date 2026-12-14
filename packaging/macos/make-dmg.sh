@@ -39,7 +39,7 @@ fi
 
 APP_BASENAME="$(basename "$APP_PATH")"
 DMG="$OUT_DIR/kattri-$VERSION-macos-universal.dmg"
-VOLUME_NAME="Jellyfin Kattri $VERSION"
+VOLUME_NAME="Jetfin $VERSION"
 STAGING="$(mktemp -d "${TMPDIR:-/tmp}/kattri-dmg.XXXXXX")"
 trap 'rm -rf "$STAGING"' EXIT
 

@@ -302,7 +302,7 @@ try {
         throw 'The macOS packaged URL check must run after app signing and before the DMG is created.'
     }
     $schemeStep = $macosWorkflow.Substring($schemeStepStart, $dmgStepStart - $schemeStepStart)
-    if ($schemeStep -notmatch 'APP_PATH:\s*dist/macos/Jellyfin Kattri\.app' -or
+    if ($schemeStep -notmatch 'APP_PATH:\s*dist/macos/Jetfin\.app' -or
         $schemeStep -notmatch 'PROFILE_NAME:\s*acceptance-macos-url' -or
         $schemeStep -notmatch 'scripts/acceptance/setup_macos_runner_profile\.sh' -or
         $schemeStep -notmatch 'scripts/acceptance/verify_macos_scheme\.sh') {
@@ -313,7 +313,7 @@ try {
         throw 'macOS app bundle must register the jellyfin URL scheme.'
     }
 
-    if ($macosWorkflow -notmatch 'codesign --force --deep -s - "dist/macos/Jellyfin Kattri\.app"' -or
+    if ($macosWorkflow -notmatch 'codesign --force --deep -s - "dist/macos/Jetfin\.app"' -or
         $macosWorkflow -notmatch 'suffix=-ad-hoc' -or
         $macosWorkflow -match 'suffix=-unsigned') {
         throw 'macOS releases without Developer ID credentials must use and label ad-hoc app signing.'

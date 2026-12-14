@@ -55,7 +55,7 @@ VERSION="$1"
 APP_PATH="$2"
 OUT_DIR="$3"
 
-APP_BASENAME="Jellyfin Kattri.app"
+APP_BASENAME="Jetfin.app"
 INSTALL_LOCATION="/Applications"
 IDENTIFIER="org.kattri.JellyfinKattri"
 PKG_NAME="JellyfinKattri-$VERSION.pkg"
@@ -125,7 +125,7 @@ cat > "$SCRIPTS_DIR/postinstall" <<'POSTINSTALL'
 # prompt. Best effort: no network access, and the installation must succeed even
 # when xattr is unavailable or the attribute is already absent.
 set -u
-APP="/Applications/Jellyfin Kattri.app"
+APP="/Applications/Jetfin.app"
 if [ -d "$APP" ] && [ -x /usr/bin/xattr ]; then
   /usr/bin/xattr -dr com.apple.quarantine "$APP" 2>/dev/null || true
 fi

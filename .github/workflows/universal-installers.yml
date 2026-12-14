@@ -199,13 +199,13 @@ jobs:
           set -euo pipefail
           VERSION="$(sed -n 's/^version = "\(.*\)"$/\1/p' Cargo.toml | head -n 1)"
           CARGO_PACKAGE=egui-gl-host-proof BINARY_NAME=jellyfin-kattri packaging/macos/build-app.sh "$VERSION"
-          codesign --force --deep -s - "dist/macos/Jellyfin Kattri.app"
-          codesign --verify --deep --strict "dist/macos/Jellyfin Kattri.app"
+          codesign --force --deep -s - "dist/macos/Jetfin.app"
+          codesign --verify --deep --strict "dist/macos/Jetfin.app"
       - name: Build the installer package
         run: |
           set -euo pipefail
           VERSION="$(sed -n 's/^version = "\(.*\)"$/\1/p' Cargo.toml | head -n 1)"
-          bash packaging/macos/build-pkg.sh "$VERSION" "dist/macos/Jellyfin Kattri.app" dist-macos
+          bash packaging/macos/build-pkg.sh "$VERSION" "dist/macos/Jetfin.app" dist-macos
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
         with:
           name: universal-macos-pkg

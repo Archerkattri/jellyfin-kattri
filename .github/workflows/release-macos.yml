@@ -75,7 +75,7 @@ jobs:
             echo "--- Xcode"
             xcodebuild -version
             echo "--- lipo"
-            lipo -info "dist/macos/Jellyfin Kattri.app/Contents/MacOS/jellyfin-kattri"
+            lipo -info "dist/macos/Jetfin.app/Contents/MacOS/jellyfin-kattri"
           } | tee dist/macos/BUILD-INFO.txt
 
       # Imports the Developer ID certificate into a temporary keychain. Without it,
@@ -131,16 +131,16 @@ jobs:
         run: |
           set -euo pipefail
           if [[ -z "$DEVELOPER_ID" ]]; then
-            codesign --force --deep -s - "dist/macos/Jellyfin Kattri.app"
-            codesign --verify --deep --strict "dist/macos/Jellyfin Kattri.app"
+            codesign --force --deep -s - "dist/macos/Jetfin.app"
+            codesign --verify --deep --strict "dist/macos/Jetfin.app"
             echo "App bundle is ad-hoc signed and not notarized."
           else
-            packaging/macos/sign-and-notarize.sh "dist/macos/Jellyfin Kattri.app"
+            packaging/macos/sign-and-notarize.sh "dist/macos/Jetfin.app"
           fi
 
       - name: Verify packaged macOS URL delivery on the ephemeral runner
         env:
-          APP_PATH: dist/macos/Jellyfin Kattri.app
+          APP_PATH: dist/macos/Jetfin.app
           PROFILE_NAME: acceptance-macos-url
         run: |
           set -euo pipefail
@@ -148,7 +148,7 @@ jobs:
           bash scripts/acceptance/verify_macos_scheme.sh
 
       - name: Build disk image
-        run: packaging/macos/make-dmg.sh "dist/macos/Jellyfin Kattri.app" "$KATTRI_VERSION" dist/macos
+        run: packaging/macos/make-dmg.sh "dist/macos/Jetfin.app" "$KATTRI_VERSION" dist/macos
 
       - name: Sign and notarize disk image
         env:
@@ -167,7 +167,7 @@ jobs:
       - name: Write native component sidecar and executable evidence
         run: |
           set -euo pipefail
-          APP='dist/macos/Jellyfin Kattri.app'
+          APP='dist/macos/Jetfin.app'
           DMG="kattri-${KATTRI_VERSION}-macos-universal.dmg"
           EVIDENCE='dist/macos/release-validation'
           mkdir -p "$EVIDENCE/native" "$EVIDENCE/licenses/libmpv" "$EVIDENCE/executables"
@@ -193,16 +193,16 @@ jobs:
               "package_file": package,
               "name": "libmpv",
               "manifest_platform": "macos-universal",
-              "packaged_file": "Jellyfin Kattri.app/Contents/Frameworks/libmpv.2.dylib",
+              "packaged_file": "Jetfin.app/Contents/Frameworks/libmpv.2.dylib",
               "evidence_file": "release-validation/native/libmpv.2.dylib",
-              "build_info_path": "Jellyfin Kattri.app/Contents/Resources/licenses/libmpv/BUILD-INFO.txt",
+              "build_info_path": "Jetfin.app/Contents/Resources/licenses/libmpv/BUILD-INFO.txt",
               "build_info_evidence_file": "release-validation/licenses/libmpv/BUILD-INFO.txt",
               "license_files": [
                   {
                       "path": (
-                          "Jellyfin Kattri.app/Contents/Resources/libmpv-NOTICE.txt"
+                          "Jetfin.app/Contents/Resources/libmpv-NOTICE.txt"
                           if name == "libmpv-NOTICE.txt"
-                          else f"Jellyfin Kattri.app/Contents/Resources/licenses/libmpv/{name}"
+                          else f"Jetfin.app/Contents/Resources/licenses/libmpv/{name}"
                       ),
                       "evidence_file": f"release-validation/licenses/libmpv/{name}",
                   }

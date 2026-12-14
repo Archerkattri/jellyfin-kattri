@@ -384,7 +384,45 @@ fn launch_downloaded_installer(path: &Path) -> Result<bool, ReleaseInstallError>
     }
     #[cfg(target_os = "macos")]
     {
-        let _ = ext;
+        if ext == "dmg"
+            && let Ok(exe) = std::env::current_exe()
+            && let Some(app_bundle) = exe
+                .parent()
+                .and_then(|p| p.parent())
+                .and_then(|p| p.parent())
+                .filter(|p| p.extension().is_some_and(|e| e == "app"))
+        {
+            let pid = std::process::id().to_string();
+            let script = r#"
+pid="$1"
+dmg="$2"
+dest_app="$3"
+while kill -0 "$pid" 2>/dev/null; do sleep 0.2; done
+mnt=$(mktemp -d /tmp/jetfin-dmg.XXXXXX)
+cleanup() {
+  hdiutil detach "$mnt" >/dev/null 2>&1 || true
+  rm -rf "$mnt"
+}
+trap cleanup EXIT
+if hdiutil attach -nobrowse -readonly -mountpoint "$mnt" "$dmg" >/dev/null 2>&1; then
+  src_app=$(find "$mnt" -maxdepth 2 -name "*.app" | head -n 1)
+  if [ -n "$src_app" ]; then
+    rm -rf "$dest_app"
+    ditto "$src_app" "$dest_app"
+    rm -f "$dmg"
+    open -a "$dest_app"
+  fi
+fi
+"#;
+            std::process::Command::new("sh")
+                .args(["-c", script, "jetfin-update"])
+                .arg(pid)
+                .arg(path)
+                .arg(app_bundle)
+                .spawn()
+                .map_err(|_| ReleaseInstallError::LaunchFailed)?;
+            return Ok(true);
+        }
         std::process::Command::new("open")
             .arg(path)
             .spawn()

@@ -28,7 +28,7 @@ esac
 profiles_dir="$HOME/Library/Application Support/org.Jellyfin.Kattri/profiles"
 profile_index="$profiles_dir/index.toml"
 
-if [[ "$app_path" != "$repo_root/dist/macos/Jellyfin Kattri.app" ||
+if [[ "$app_path" != "$repo_root/dist/macos/Jetfin.app" ||
       ! -x "$executable" || ! -s "$libmpv" ]]; then
   echo "the expected packaged executable or bundled libmpv is missing" >&2
   exit 1

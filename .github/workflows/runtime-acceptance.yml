@@ -55,20 +55,20 @@ jobs:
       - name: Verify the local bundle signature
         run: |
           set -euo pipefail
-          APP='dist/macos/Jellyfin Kattri.app'
+          APP='dist/macos/Jetfin.app'
           codesign --verify --deep --strict "$APP"
 
       - name: Probe bundled libmpv on Apple Silicon
         run: |
           set -euo pipefail
-          LIB="dist/macos/Jellyfin Kattri.app/Contents/Frameworks/libmpv.2.dylib"
+          LIB="dist/macos/Jetfin.app/Contents/Frameworks/libmpv.2.dylib"
           lipo -info "$LIB"
           otool -L "$LIB"
           KATTRI_TEST_LIBMPV="$PWD/$LIB" cargo test --locked -p mpv-render-proof --test runtime_probe -- --ignored --nocapture --test-threads=1
 
       - name: Initialize an isolated runner profile and check URL delivery
         env:
-          APP_PATH: dist/macos/Jellyfin Kattri.app
+          APP_PATH: dist/macos/Jetfin.app
           PROFILE_NAME: acceptance-macos-url
         run: |
           set -euo pipefail
@@ -121,13 +121,13 @@ jobs:
       - name: Verify the local bundle signature
         run: |
           set -euo pipefail
-          APP='dist/macos/Jellyfin Kattri.app'
+          APP='dist/macos/Jetfin.app'
           codesign --verify --deep --strict "$APP"
 
       - name: Probe bundled libmpv on Intel
         run: |
           set -euo pipefail
-          LIB="dist/macos/Jellyfin Kattri.app/Contents/Frameworks/libmpv.2.dylib"
+          LIB="dist/macos/Jetfin.app/Contents/Frameworks/libmpv.2.dylib"
           lipo -info "$LIB"
           otool -L "$LIB"
           KATTRI_TEST_LIBMPV="$PWD/$LIB" cargo test --locked -p mpv-render-proof --test runtime_probe -- --ignored --nocapture --test-threads=1
@@ -137,14 +137,14 @@ jobs:
           set -euo pipefail
           mkdir -p runtime-evidence/macos-intel
           uname -m | tee runtime-evidence/macos-intel/host-arch.txt
-          file 'dist/macos/Jellyfin Kattri.app/Contents/MacOS/jellyfin-kattri' \
+          file 'dist/macos/Jetfin.app/Contents/MacOS/jellyfin-kattri' \
             | tee runtime-evidence/macos-intel/binary-arch.txt
-          lipo -archs 'dist/macos/Jellyfin Kattri.app/Contents/MacOS/jellyfin-kattri' \
+          lipo -archs 'dist/macos/Jetfin.app/Contents/MacOS/jellyfin-kattri' \
             | tee runtime-evidence/macos-intel/lipo-archs.txt
 
       - name: Initialize an isolated runner profile and check URL delivery
         env:
-          APP_PATH: dist/macos/Jellyfin Kattri.app
+          APP_PATH: dist/macos/Jetfin.app
           PROFILE_NAME: acceptance-macos-intel-url
         run: |
           set -euo pipefail

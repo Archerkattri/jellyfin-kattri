@@ -302,10 +302,10 @@ jobs:
           hdiutil attach "$DMG" -nobrowse -readonly -mountpoint "$RUNNER_TEMP/dmg" 2>&1 | tee smoke-logs/mount.txt
           cleanup() { hdiutil detach "$RUNNER_TEMP/dmg" || true; }
           trap cleanup EXIT
-          APP_SOURCE="$RUNNER_TEMP/dmg/Jellyfin Kattri.app"
+          APP_SOURCE="$RUNNER_TEMP/dmg/Jetfin.app"
           if [[ ! -d "$APP_SOURCE" ]]; then echo "FAIL: expected app bundle missing from mounted DMG: $APP_SOURCE" | tee smoke-logs/result.txt >&2; exit 1; fi
           cp -R "$APP_SOURCE" "$RUNNER_TEMP/Applications/"
-          APP="$RUNNER_TEMP/Applications/Jellyfin Kattri.app"
+          APP="$RUNNER_TEMP/Applications/Jetfin.app"
           require_payload() {
             local path="$1" description="$2"
             if [[ ! -s "$path" ]]; then
@@ -332,7 +332,7 @@ jobs:
           open -a "$APP" 2>&1 | tee -a smoke-logs/startup.txt
           APP_PID=""
           for _ in $(seq 1 60); do
-            APP_PID="$(pgrep -f '^/.*/Jellyfin Kattri.app/Contents/MacOS/jellyfin-kattri$' | head -n 1 || true)"
+            APP_PID="$(pgrep -f '^/.*/Jetfin.app/Contents/MacOS/jellyfin-kattri$' | head -n 1 || true)"
             [[ -n "$APP_PID" ]] && break
             sleep 1
           done
@@ -349,7 +349,7 @@ jobs:
             exit 1
           fi
           echo "App PID $APP_PID remained alive for 10s after launch." | tee -a smoke-logs/startup.txt
-          osascript -e 'tell application "Jellyfin Kattri" to quit' 2>&1 | tee -a smoke-logs/startup.txt
+          osascript -e 'tell application "Jetfin" to quit' 2>&1 | tee -a smoke-logs/startup.txt
           for _ in $(seq 1 15); do
             if ! kill -0 "$APP_PID" 2>/dev/null; then
               echo 'PASS: DMG app process started and quit after the normal AppleScript request (no playback/rendering claim).' | tee smoke-logs/result.txt
