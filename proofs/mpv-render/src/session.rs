@@ -1585,10 +1585,12 @@ fn worker_main(
         let option_result = unsafe {
             (api.functions.set_option_string)(handle, option_name.as_ptr(), option_value.as_ptr())
         };
-        // mpv 0.41 and builds without its curl stream backend have no curl
-        // options. The two mandatory lavf redirect limits still apply there.
+        // Builds without scripting or the curl backend omit their options.
+        // The two mandatory lavf redirect limits still apply there.
         const MPV_ERROR_OPTION_NOT_FOUND: i32 = -5;
-        if option_result == MPV_ERROR_OPTION_NOT_FOUND && option_name == c"curl-max-redirects" {
+        if option_result == MPV_ERROR_OPTION_NOT_FOUND
+            && (option_name == c"curl-max-redirects" || option_name == c"load-scripts")
+        {
             continue;
         }
         if option_result < 0 {

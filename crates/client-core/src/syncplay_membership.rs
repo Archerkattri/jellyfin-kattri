@@ -251,7 +251,12 @@ impl SyncPlayMembershipMachine {
             ),
 
             (_, E::GroupEnteredFromServer { group_id }) => {
-                let changed = self.state.group_id() != Some(group_id.as_str());
+                // A pending join names its target, but only the previous group was confirmed.
+                let confirmed = match &self.state {
+                    S::Joining { previous, .. } => previous.as_deref(),
+                    state => state.group_id(),
+                };
+                let changed = confirmed != Some(group_id.as_str());
                 let mut effects = Vec::new();
                 if changed {
                     effects.push(F::InvalidateQueue);
@@ -496,6 +501,28 @@ mod tests {
                 .contains(&MembershipEffect::InvalidateQueue)
         );
         assert_eq!(transition.effects, vec![MembershipEffect::ActionSucceeded]);
+    }
+
+    #[test]
+    fn socket_confirmation_enters_the_group_before_the_join_reply() {
+        let mut machine = SyncPlayMembershipMachine::new();
+        machine.reduce(MembershipEvent::JoinRequested {
+            request_id: 7,
+            group_id: "group-a".into(),
+        });
+        let socket = machine.reduce(MembershipEvent::GroupEnteredFromServer {
+            group_id: "group-a".into(),
+        });
+        assert!(socket.effects.contains(&MembershipEffect::EnterGroup {
+            group_id: "group-a".into(),
+        }));
+        assert!(socket.effects.contains(&MembershipEffect::InvalidateQueue));
+        assert!(machine.can_send());
+        let reply = machine.reduce(MembershipEvent::JoinConfirmed {
+            request_id: 7,
+            group_id: "group-a".into(),
+        });
+        assert!(reply.effects.is_empty());
     }
 
     #[test]

@@ -41,7 +41,10 @@ pub(crate) fn local_avatar_pack_dir(pack: &str) -> Option<std::path::PathBuf> {
     if safe_pack.is_empty() {
         return None;
     }
+    #[cfg(not(target_os = "android"))]
     let dirs = directories::ProjectDirs::from("", "Jellyfin", "Kattri")?;
+    #[cfg(target_os = "android")]
+    let dirs = kattri_platform::app_dirs::AppDirs::get()?;
     Some(dirs.data_local_dir().join("avatars").join(safe_pack))
 }
 

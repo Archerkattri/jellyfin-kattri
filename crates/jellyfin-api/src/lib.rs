@@ -83,7 +83,7 @@ pub use playback::{
 };
 pub use playback_source::{
     BurnInSubtitle, PlaybackSourceError, PlaybackSourceHeader, PlaybackSourceRequest,
-    PlaybackSourceRequestOptions, PlaybackSourceUrl,
+    PlaybackSourceRequestOptions, PlaybackSourceUrl, playback_container,
 };
 pub use playlists::{
     MAX_PLAYLIST_IDS_PER_REQUEST, PlaylistDto, PlaylistEntry, PlaylistItemsResponse,

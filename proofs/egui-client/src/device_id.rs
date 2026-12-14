@@ -3,7 +3,6 @@ use std::{
     io::{self, Write},
 };
 
-use directories::ProjectDirs;
 use uuid::Uuid;
 
 /// Load the stable ID for this installation, creating one on first launch.
@@ -11,7 +10,7 @@ use uuid::Uuid;
 /// is stored beside it.
 pub fn load_or_create() -> String {
     let generated = Uuid::new_v4();
-    let Some(project_dirs) = ProjectDirs::from("org", "Jellyfin", "Kattri") else {
+    let Some(project_dirs) = kattri_platform::app_dirs::AppDirs::get() else {
         return generated.to_string();
     };
     let path = project_dirs.config_local_dir().join("device-id");

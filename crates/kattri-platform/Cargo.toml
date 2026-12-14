@@ -7,6 +7,7 @@ license.workspace = true
 publish = false
 
 [dependencies]
+directories = "6"
 keyring-core = "=1.0.1"
 thiserror = "2"
 zeroize = "1"

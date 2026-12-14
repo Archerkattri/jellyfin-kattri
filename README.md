@@ -84,9 +84,7 @@ cargo test --workspace --locked
 cargo run -p egui-gl-host-proof --bin jellyfin-kattri
 ```
 
-## Acknowledgements
-
-- [CrustyFin](https://github.com/denindavis01/CrustyFin) (`MIT` license) — native Rust Jellyfin client whose UI patterns inspired ClearLogo display and server failover.
+[Android TV preview build instructions](packaging/android-tv/README.md)
 
 ## License
 

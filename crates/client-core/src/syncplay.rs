@@ -30,8 +30,8 @@ pub const MAX_KEPT_SAMPLES: usize = 8;
 /// window a stale best sample would keep an old offset after the server clock changes.
 /// [UNCONFIRMED] value.
 pub const MAX_SAMPLE_AGE_MS: i64 = 30_000;
-/// A server command stamped further in the future than this is rejected. [UNCONFIRMED].
-pub const FUTURE_TOLERANCE_MS: i64 = 500;
+/// Reject commands beyond Jellyfin's observed one-second lead plus clock-estimate headroom.
+pub const FUTURE_TOLERANCE_MS: i64 = 2_000;
 /// A change in wall-minus-monotonic time bigger than this means the system clock stepped.
 /// [UNCONFIRMED]
 pub const CLOCK_STEP_TOLERANCE_MS: i64 = 100;

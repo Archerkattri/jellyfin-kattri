@@ -37,6 +37,7 @@ pub(crate) enum ReleaseInstallError {
     Network,
     HttpStatus,
     TooLarge,
+    ChecksumMissing,
     ChecksumMismatch,
     Io,
     LaunchFailed,
@@ -49,6 +50,7 @@ impl ReleaseInstallError {
             Self::Network => "Could not download the update from GitHub.",
             Self::HttpStatus => "GitHub returned an error while downloading the update.",
             Self::TooLarge => "The downloaded update exceeded the size limit.",
+            Self::ChecksumMissing => "This release has no matching SHA-256 checksum.",
             Self::ChecksumMismatch => "The downloaded update failed SHA-256 verification.",
             Self::Io => "Could not save the downloaded update to disk.",
             Self::LaunchFailed => "Could not start the downloaded installer.",
@@ -91,24 +93,27 @@ fn select_platform_asset_url(
         _ => return (None, None),
     };
     for suffix in suffixes {
-        if let Some(asset) = assets.iter().find(|asset| {
+        for asset in assets.iter().filter(|asset| {
             !asset.name.ends_with(".sha256")
                 && asset.name.ends_with(suffix)
                 && asset
                     .browser_download_url
                     .starts_with(RELEASE_DOWNLOAD_PREFIX)
+                && sanitize_asset_filename(&asset.browser_download_url).as_deref()
+                    == Some(asset.name.as_str())
         }) {
             let sha_name = format!("{}.sha256", asset.name);
             let sha_url = assets
                 .iter()
                 .find(|candidate| {
                     candidate.name == sha_name
-                        && candidate
-                            .browser_download_url
-                            .starts_with(RELEASE_DOWNLOAD_PREFIX)
+                        && candidate.browser_download_url.strip_suffix(".sha256")
+                            == Some(asset.browser_download_url.as_str())
                 })
                 .map(|candidate| candidate.browser_download_url.clone());
-            return (Some(asset.browser_download_url.clone()), sha_url);
+            if let Some(sha_url) = sha_url {
+                return (Some(asset.browser_download_url.clone()), Some(sha_url));
+            }
         }
     }
     (None, None)
@@ -202,10 +207,10 @@ fn build_download_client() -> Result<reqwest::Client, ReleaseInstallError> {
     let redirect = reqwest::redirect::Policy::custom(|attempt| {
         if attempt.previous().len() >= 5 {
             attempt.error("too many redirects")
-        } else if attempt.url().scheme() == "https" {
+        } else if is_release_asset_redirect(attempt.url()) {
             attempt.follow()
         } else {
-            attempt.error("non-https redirect refused")
+            attempt.error("untrusted release asset redirect refused")
         }
     });
     reqwest::Client::builder()
@@ -214,6 +219,14 @@ fn build_download_client() -> Result<reqwest::Client, ReleaseInstallError> {
         .user_agent(concat!("Jetfin/", env!("CARGO_PKG_VERSION")))
         .build()
         .map_err(|_| ReleaseInstallError::Network)
+}
+
+fn is_release_asset_redirect(url: &reqwest::Url) -> bool {
+    url.scheme() == "https"
+        && url.host_str() == Some("release-assets.githubusercontent.com")
+        && url.port().is_none()
+        && url.username().is_empty()
+        && url.password().is_none()
 }
 
 fn sanitize_asset_filename(url: &str) -> Option<String> {
@@ -281,12 +294,13 @@ pub(crate) async fn download_and_launch_release(
     if !download_url.starts_with(RELEASE_DOWNLOAD_PREFIX) {
         return Err(ReleaseInstallError::InvalidUrl);
     }
+    let sha256_url = sha256_url.ok_or(ReleaseInstallError::ChecksumMissing)?;
+    if sha256_url.strip_suffix(".sha256") != Some(download_url) {
+        return Err(ReleaseInstallError::InvalidUrl);
+    }
     let filename = sanitize_asset_filename(download_url).ok_or(ReleaseInstallError::InvalidUrl)?;
     let client = build_download_client()?;
-    let expected_sha256 = match sha256_url {
-        Some(url) => Some(fetch_expected_sha256(&client, url).await?),
-        None => None,
-    };
+    let expected_sha256 = fetch_expected_sha256(&client, sha256_url).await?;
     let mut response = client
         .get(download_url)
         .send()
@@ -301,13 +315,47 @@ pub(crate) async fn download_and_launch_release(
     {
         return Err(ReleaseInstallError::TooLarge);
     }
-    let dest_dir = std::env::temp_dir().join("jetfin-updates");
-    tokio::fs::create_dir_all(&dest_dir)
+    let dest_dir = std::env::temp_dir().join(format!("jetfin-update-{}", uuid::Uuid::new_v4()));
+    let directory = tokio::fs::DirBuilder::new();
+    #[cfg(unix)]
+    let directory = {
+        let mut directory = directory;
+        directory.mode(0o700);
+        directory
+    };
+    directory
+        .create(&dest_dir)
         .await
         .map_err(|_| ReleaseInstallError::Io)?;
     let dest_path = dest_dir.join(&filename);
-    let partial_path = dest_dir.join(format!("{filename}.part"));
-    let mut file = tokio::fs::File::create(&partial_path)
+    let result = write_verified_installer(&mut response, &dest_path, expected_sha256)
+        .await
+        .and_then(|()| launch_downloaded_installer(&dest_path));
+    let should_exit = match result {
+        Ok(should_exit) => should_exit,
+        Err(error) => {
+            let _ = tokio::fs::remove_file(&dest_path).await;
+            let _ = tokio::fs::remove_dir(&dest_dir).await;
+            return Err(error);
+        }
+    };
+    Ok(ReleaseInstallOutcome {
+        version: version.to_owned(),
+        should_exit,
+    })
+}
+
+async fn write_verified_installer(
+    response: &mut reqwest::Response,
+    path: &Path,
+    expected_sha256: [u8; 32],
+) -> Result<(), ReleaseInstallError> {
+    use tokio::io::AsyncWriteExt;
+
+    let mut file = tokio::fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .open(path)
         .await
         .map_err(|_| ReleaseInstallError::Io)?;
     let mut hasher = Sha256::new();
@@ -321,42 +369,18 @@ pub(crate) async fn download_and_launch_release(
             .checked_add(chunk.len())
             .ok_or(ReleaseInstallError::TooLarge)?;
         if total > MAX_INSTALLER_BYTES {
-            drop(file);
-            let _ = tokio::fs::remove_file(&partial_path).await;
             return Err(ReleaseInstallError::TooLarge);
         }
         hasher.update(&chunk);
-        if tokio::io::AsyncWriteExt::write_all(&mut file, &chunk)
+        file.write_all(&chunk)
             .await
-            .is_err()
-        {
-            drop(file);
-            let _ = tokio::fs::remove_file(&partial_path).await;
-            return Err(ReleaseInstallError::Io);
-        }
+            .map_err(|_| ReleaseInstallError::Io)?;
     }
-    if tokio::io::AsyncWriteExt::flush(&mut file).await.is_err() {
-        drop(file);
-        let _ = tokio::fs::remove_file(&partial_path).await;
-        return Err(ReleaseInstallError::Io);
-    }
-    drop(file);
     let digest: [u8; 32] = hasher.finalize().into();
-    if let Some(expected) = expected_sha256
-        && digest != expected
-    {
-        let _ = tokio::fs::remove_file(&partial_path).await;
+    if digest != expected_sha256 {
         return Err(ReleaseInstallError::ChecksumMismatch);
     }
-    if tokio::fs::rename(&partial_path, &dest_path).await.is_err() {
-        let _ = tokio::fs::remove_file(&partial_path).await;
-        return Err(ReleaseInstallError::Io);
-    }
-    let should_exit = launch_downloaded_installer(&dest_path)?;
-    Ok(ReleaseInstallOutcome {
-        version: version.to_owned(),
-        should_exit,
-    })
+    file.flush().await.map_err(|_| ReleaseInstallError::Io)
 }
 
 fn launch_downloaded_installer(path: &Path) -> Result<bool, ReleaseInstallError> {
@@ -368,12 +392,7 @@ fn launch_downloaded_installer(path: &Path) -> Result<bool, ReleaseInstallError>
     #[cfg(target_os = "windows")]
     {
         if ext == "msi" {
-            std::process::Command::new("msiexec.exe")
-                .args(["/i"])
-                .arg(path)
-                .arg("/passive")
-                .spawn()
-                .map_err(|_| ReleaseInstallError::LaunchFailed)?;
+            launch_windows_update(path)?;
             return Ok(true);
         }
         std::process::Command::new("explorer.exe")
@@ -394,25 +413,55 @@ fn launch_downloaded_installer(path: &Path) -> Result<bool, ReleaseInstallError>
         {
             let pid = std::process::id().to_string();
             let script = r#"
+set -eu
 pid="$1"
 dmg="$2"
 dest_app="$3"
-while kill -0 "$pid" 2>/dev/null; do sleep 0.2; done
+launch_app="$dest_app"
+case "$dest_app" in
+  */Jellyfin\ Kattri.app) launch_app="$(dirname "$dest_app")/Jetfin.app" ;;
+esac
+for tick in $(seq 1 150); do
+  kill -0 "$pid" 2>/dev/null || break
+  sleep 0.2
+done
+if kill -0 "$pid" 2>/dev/null; then exit 1; fi
 mnt=$(mktemp -d /tmp/jetfin-dmg.XXXXXX)
+stage=
+swapped=0
 cleanup() {
+  status=$?
+  if [ "$status" -ne 0 ]; then
+    if [ -n "$stage" ] && [ -d "$stage/Previous.app" ]; then
+      if [ "$swapped" -eq 1 ]; then mv "$launch_app" "$stage/Failed.app" || return; fi
+      mv "$stage/Previous.app" "$dest_app" || return
+    fi
+    open -a "$dest_app" || true
+  fi
   hdiutil detach "$mnt" >/dev/null 2>&1 || true
-  rm -rf "$mnt"
+  rmdir "$mnt" 2>/dev/null || true
+  if [ -n "$stage" ]; then rm -rf "$stage"; fi
 }
 trap cleanup EXIT
-if hdiutil attach -nobrowse -readonly -mountpoint "$mnt" "$dmg" >/dev/null 2>&1; then
-  src_app=$(find "$mnt" -maxdepth 2 -name "*.app" | head -n 1)
-  if [ -n "$src_app" ]; then
-    rm -rf "$dest_app"
-    ditto "$src_app" "$dest_app"
-    rm -f "$dmg"
-    open -a "$dest_app"
-  fi
-fi
+hdiutil attach -nobrowse -readonly -mountpoint "$mnt" "$dmg" >/dev/null 2>&1
+src_app="$mnt/Jetfin.app"
+[ -d "$src_app" ]
+bundle_id() {
+  /usr/libexec/PlistBuddy -c 'Print :CFBundleIdentifier' "$1/Contents/Info.plist"
+}
+source_id=$(bundle_id "$src_app")
+installed_id=$(bundle_id "$dest_app")
+[ -n "$source_id" ] && [ "$source_id" = "$installed_id" ] || exit 1
+if [ "$launch_app" != "$dest_app" ] && [ -e "$launch_app" ]; then exit 1; fi
+stage=$(mktemp -d "$(dirname "$dest_app")/.jetfin-update.XXXXXX")
+ditto "$src_app" "$stage/Candidate.app"
+codesign --verify --deep --strict "$stage/Candidate.app"
+mv "$dest_app" "$stage/Previous.app"
+mv "$stage/Candidate.app" "$launch_app"
+swapped=1
+open -a "$launch_app"
+rm -f "$dmg" || true
+rmdir "$(dirname "$dmg")" 2>/dev/null || true
 "#;
             std::process::Command::new("sh")
                 .args(["-c", script, "jetfin-update"])
@@ -434,20 +483,7 @@ fi
         if ext == "appimage"
             && let Some(appimage_target) = std::env::var_os("APPIMAGE").filter(|v| !v.is_empty())
         {
-            use std::os::unix::fs::PermissionsExt;
-            let mut perms = std::fs::metadata(path)
-                .map_err(|_| ReleaseInstallError::Io)?
-                .permissions();
-            perms.set_mode(0o755);
-            std::fs::set_permissions(path, perms).map_err(|_| ReleaseInstallError::Io)?;
-            let target = std::path::PathBuf::from(appimage_target);
-            if std::fs::rename(path, &target).is_err() {
-                std::fs::copy(path, &target).map_err(|_| ReleaseInstallError::Io)?;
-                let _ = std::fs::remove_file(path);
-            }
-            std::process::Command::new(&target)
-                .spawn()
-                .map_err(|_| ReleaseInstallError::LaunchFailed)?;
+            replace_appimage(path, Path::new(&appimage_target))?;
             return Ok(true);
         }
         std::process::Command::new("xdg-open")
@@ -461,6 +497,91 @@ fi
         let _ = (path, ext);
         Err(ReleaseInstallError::LaunchFailed)
     }
+}
+
+#[cfg(target_os = "windows")]
+fn launch_windows_update(installer: &Path) -> Result<(), ReleaseInstallError> {
+    use std::os::windows::process::CommandExt;
+
+    let executable = std::env::current_exe().map_err(|_| ReleaseInstallError::LaunchFailed)?;
+    let script = r#"
+$ErrorActionPreference = 'Stop'
+$old = Get-Process -Id ([int]$env:JETFIN_UPDATE_PID) -ErrorAction SilentlyContinue
+if ($old -and -not $old.WaitForExit(30000)) { exit 1 }
+try {
+    $installerArguments = @('/i', ('"' + $env:JETFIN_UPDATE_MSI + '"'), '/passive', '/norestart')
+    $result = Start-Process -FilePath "$env:SystemRoot\System32\msiexec.exe" -ArgumentList $installerArguments -Wait -PassThru
+    $exitCode = $result.ExitCode
+} catch {
+    $exitCode = 1
+} finally {
+    Remove-Item -LiteralPath $env:JETFIN_UPDATE_MSI -ErrorAction SilentlyContinue
+}
+if ($exitCode -notin 1641,3010 -and (Test-Path -LiteralPath $env:JETFIN_UPDATE_EXE -PathType Leaf)) {
+    Start-Process -FilePath $env:JETFIN_UPDATE_EXE
+}
+exit $exitCode
+"#;
+
+    const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+    let root = std::env::var_os("SystemRoot").ok_or(ReleaseInstallError::LaunchFailed)?;
+    let powershell =
+        std::path::PathBuf::from(root).join("System32/WindowsPowerShell/v1.0/powershell.exe");
+    std::process::Command::new(powershell)
+        .args(["-NoProfile", "-NonInteractive", "-Command", script])
+        .env("JETFIN_UPDATE_PID", std::process::id().to_string())
+        .env("JETFIN_UPDATE_MSI", installer)
+        .env("JETFIN_UPDATE_EXE", executable)
+        .creation_flags(CREATE_NO_WINDOW)
+        .spawn()
+        .map(|_| ())
+        .map_err(|_| ReleaseInstallError::LaunchFailed)
+}
+
+#[cfg(target_os = "linux")]
+fn replace_appimage(source: &Path, target: &Path) -> Result<(), ReleaseInstallError> {
+    use std::fs;
+    use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt};
+
+    let target = target.canonicalize().map_err(|_| ReleaseInstallError::Io)?;
+    let parent = target.parent().ok_or(ReleaseInstallError::Io)?;
+    let stage = parent.join(format!(".jetfin-update-{}", uuid::Uuid::new_v4()));
+    fs::DirBuilder::new()
+        .mode(0o700)
+        .create(&stage)
+        .map_err(|_| ReleaseInstallError::Io)?;
+    let candidate = stage.join("Candidate.AppImage");
+    let previous = stage.join("Previous.AppImage");
+    let result = (|| {
+        let mut input = fs::File::open(source).map_err(|_| ReleaseInstallError::Io)?;
+        let mut output = fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .mode(0o755)
+            .open(&candidate)
+            .map_err(|_| ReleaseInstallError::Io)?;
+        std::io::copy(&mut input, &mut output).map_err(|_| ReleaseInstallError::Io)?;
+        output.sync_all().map_err(|_| ReleaseInstallError::Io)?;
+        drop(output);
+        fs::hard_link(&target, &previous).map_err(|_| ReleaseInstallError::Io)?;
+        fs::rename(&candidate, &target).map_err(|_| ReleaseInstallError::Io)?;
+        if std::process::Command::new(&target).spawn().is_err() {
+            fs::rename(&previous, &target).map_err(|_| ReleaseInstallError::Io)?;
+            return Err(ReleaseInstallError::LaunchFailed);
+        }
+        Ok(())
+    })();
+    let _ = fs::remove_file(&candidate);
+    if result.is_ok() {
+        let _ = fs::remove_file(&previous);
+        let _ = fs::remove_file(source);
+        if let Some(parent) = source.parent() {
+            let _ = fs::remove_dir(parent);
+        }
+    }
+    // Keep the backup if replacement or rollback failed after it was created.
+    let _ = fs::remove_dir(&stage);
+    result
 }
 
 #[cfg(test)]
@@ -530,17 +651,55 @@ mod tests {
         );
         assert_eq!(
             select_platform_asset_url(&assets, "macos", "aarch64"),
-            (
-                Some(format!(
-                    "{RELEASE_DOWNLOAD_PREFIX}v1.0.7/kattri-1.0.7-macos-universal.dmg"
-                )),
-                None,
-            )
+            (None, None)
         );
         assert_eq!(
             select_platform_asset_url(&assets, "linux", "x86_64"),
             (None, None)
         );
+    }
+
+    #[tokio::test]
+    async fn rejects_missing_or_unrelated_checksum_before_network_access() {
+        let installer = format!("{RELEASE_DOWNLOAD_PREFIX}v1.0.11/Jetfin-x64.msi");
+        assert_eq!(
+            download_and_launch_release("1.0.11", &installer, None).await,
+            Err(ReleaseInstallError::ChecksumMissing),
+        );
+        assert_eq!(
+            download_and_launch_release(
+                "1.0.11",
+                &installer,
+                Some("https://github.com/another/release.sha256"),
+            )
+            .await,
+            Err(ReleaseInstallError::InvalidUrl),
+        );
+    }
+
+    #[test]
+    fn restricts_update_redirects_to_the_github_release_asset_host() {
+        for (url, expected) in [
+            ("https://release-assets.githubusercontent.com/asset", true),
+            ("http://release-assets.githubusercontent.com/asset", false),
+            (
+                "https://release-assets.githubusercontent.com:8443/asset",
+                false,
+            ),
+            (
+                "https://user@release-assets.githubusercontent.com/asset",
+                false,
+            ),
+            (
+                "https://release-assets.githubusercontent.com.example.net/asset",
+                false,
+            ),
+        ] {
+            assert_eq!(
+                is_release_asset_redirect(&reqwest::Url::parse(url).expect("valid test URL")),
+                expected,
+            );
+        }
     }
 
     #[test]

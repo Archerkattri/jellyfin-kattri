@@ -255,7 +255,7 @@ impl JellyfinClient {
                 let container = media_source
                     .container
                     .as_deref()
-                    .filter(|container| is_safe_container(container))
+                    .and_then(playback_container)
                     .ok_or(PlaybackSourceError::InvalidContainer)?;
                 let stream_route = format!("stream.{container}");
                 self.endpoint(&[direct_stream_route, item_id, &stream_route])
@@ -442,11 +442,17 @@ fn strip_media_pseudo_scheme(value: &str) -> Option<&str> {
     scheme.eq_ignore_ascii_case("media").then_some(rest)
 }
 
-fn is_safe_container(container: &str) -> bool {
-    !container.is_empty()
+/// Return the container name used for profile matching and stream routes.
+pub fn playback_container(container: &str) -> Option<&str> {
+    // Jellyfin may return FFmpeg's ISO base media demuxer name for M4A and MP4.
+    if container.eq_ignore_ascii_case("mov,mp4,m4a,3gp,3g2,mj2") {
+        return Some("mp4");
+    }
+    (!container.is_empty()
         && container
             .bytes()
-            .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'_'))
+            .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'_')))
+    .then_some(container)
 }
 
 fn remove_auth_query_parameters(url: &mut Url) {
@@ -889,6 +895,26 @@ mod tests {
             let token_header = format!("{}=\"{}\"", "Token", "session-token-secret");
             assert!(header_value.contains(&token_header));
         }
+    }
+
+    #[test]
+    fn grouped_iso_media_container_uses_mp4_audio_route() {
+        let source = media_source(serde_json::json!({
+            "Container": "mov,mp4,m4a,3gp,3g2,mj2",
+            "SupportsDirectPlay": true
+        }));
+        let request = client()
+            .build_audio_playback_source_request(
+                &session(),
+                options(&source, PlayMethod::DirectPlay),
+            )
+            .expect("supported audio method");
+        let (url, _) = request.into_parts();
+        assert_eq!(
+            Url::parse(url.as_str()).expect("valid audio URL").path(),
+            "/jellyfin/Audio/item-id/stream.mp4"
+        );
+        assert_eq!(playback_container("mp4,../m4a"), None);
     }
 
     #[test]

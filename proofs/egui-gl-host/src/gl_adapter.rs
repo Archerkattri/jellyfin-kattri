@@ -21,15 +21,38 @@ pub(crate) struct ContextParts {
     // Keep the native context and surface ahead of the display so Rust drops
     // them before the display. The host window outlives this Rc in GlHost.
     pub(crate) context: PossiblyCurrentContext,
+    #[cfg(not(target_os = "android"))]
     pub(crate) surface: Surface<WindowSurface>,
+    #[cfg(target_os = "android")]
+    pub(crate) surface: std::cell::RefCell<Option<Surface<WindowSurface>>>,
     pub(crate) display: Display,
 }
 
 impl ContextParts {
     pub(crate) fn make_current(&self) -> Result<(), String> {
-        self.context
-            .make_current(&self.surface)
+        #[cfg(target_os = "android")]
+        if self.surface.borrow().is_none() {
+            return self.make_surfaceless().map_err(|error| error.to_string());
+        }
+        self.with_surface(|surface| self.context.make_current(surface))
+            .ok_or_else(|| "GL surface unavailable".to_owned())?
             .map_err(|error| error.to_string())
+    }
+
+    pub(crate) fn with_surface<T>(
+        &self,
+        f: impl FnOnce(&Surface<WindowSurface>) -> T,
+    ) -> Option<T> {
+        #[cfg(target_os = "android")]
+        return self.surface.borrow().as_ref().map(f);
+        #[cfg(not(target_os = "android"))]
+        Some(f(&self.surface))
+    }
+
+    #[cfg(target_os = "android")]
+    pub(crate) fn make_surfaceless(&self) -> Result<(), glutin::error::Error> {
+        let PossiblyCurrentContext::Egl(context) = &self.context;
+        context.make_current_surfaceless()
     }
 }
 

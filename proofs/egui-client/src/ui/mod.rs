@@ -1883,7 +1883,8 @@ fn avatar_picker_window(ctx: &egui::Context, app: &mut KattriApp, colors: Palett
 }
 
 fn draw_sign_in_card(ui: &mut egui::Ui, app: &mut KattriApp, colors: Palette, error: Option<&str>) {
-    ui.add_space(36.0);
+    let compact = ui.ctx().content_rect().height() <= 660.0;
+    ui.add_space(if compact { 6.0 } else { 28.0 });
     let server_preview = app.visible_server_preview().cloned();
     let heading = if server_preview.is_some() {
         let profiles = app.saved_profiles.for_server(app.server_url.trim());
@@ -1897,17 +1898,19 @@ fn draw_sign_in_card(ui: &mut egui::Ui, app: &mut KattriApp, colors: Palette, er
     };
     ui.label(
         RichText::new(heading)
-            .size(32.0)
+            .size(if compact { 24.0 } else { 32.0 })
             .strong()
             .color(colors.text),
     );
-    ui.add_space(20.0);
+    ui.add_space(if compact { 8.0 } else { 18.0 });
 
+    let field_height = if compact { 34.0 } else { 40.0 };
+    let gap = if compact { 8.0 } else { 14.0 };
     egui::Frame::new()
         .fill(colors.panel)
         .stroke(Stroke::new(1.0, colors.divider))
         .corner_radius(CornerRadius::same(18))
-        .inner_margin(egui::Margin::same(28))
+        .inner_margin(egui::Margin::same(if compact { 16 } else { 24 }))
         .show(ui, |ui| {
             ui.set_min_width(480.0_f32.min(ui.available_width()));
             let mut quick_connect_probe_requested = false;
@@ -2020,11 +2023,21 @@ fn draw_sign_in_card(ui: &mut egui::Ui, app: &mut KattriApp, colors: Palette, er
                             .color(colors.text),
                     );
                     let username_response = ui.add_sized(
-                        [ui.available_width(), 40.0],
+                        [ui.available_width(), field_height],
                         egui::TextEdit::singleline(&mut app.username)
                             .hint_text(ui_text(ids::CONNECT_HINT_USERNAME))
                             .desired_width(f32::INFINITY),
                     );
+                    if username_response.has_focus() {
+                        username_response.scroll_to_me(None);
+                        #[cfg(target_os = "android")]
+                        ui.ctx().data_mut(|d| {
+                            d.insert_temp(
+                                egui::Id::unique("tv_active_text_preview"),
+                                ("Username".to_owned(), app.username.clone(), None::<usize>),
+                            );
+                        });
+                    }
                     username_response.widget_info(|| {
                         egui::WidgetInfo::labeled(
                             egui::Role::TextInput,
@@ -2035,19 +2048,34 @@ fn draw_sign_in_card(ui: &mut egui::Ui, app: &mut KattriApp, colors: Palette, er
                             ),
                         )
                     });
-                    ui.add_space(12.0);
+                    ui.add_space(gap);
                     ui.label(
                         RichText::new(ui_text(ids::CONNECT_FIELD_PASSWORD))
                             .strong()
                             .color(colors.text),
                     );
                     let password_response = ui.add_sized(
-                        [ui.available_width(), 40.0],
+                        [ui.available_width(), field_height],
                         egui::TextEdit::singleline(&mut *app.password_input)
                             .password(true)
                             .hint_text(ui_text(ids::CONNECT_HINT_PASSWORD))
                             .desired_width(f32::INFINITY),
                     );
+                    if password_response.has_focus() {
+                        password_response.scroll_to_me(None);
+                        #[cfg(target_os = "android")]
+                        ui.ctx().data_mut(|d| {
+                            // Never copy secret bytes into egui temp memory; share only the count.
+                            d.insert_temp(
+                                egui::Id::unique("tv_active_text_preview"),
+                                (
+                                    "Password".to_owned(),
+                                    String::new(),
+                                    Some((*app.password_input).chars().count()),
+                                ),
+                            );
+                        });
+                    }
                     // Labels only: the password value must not reach the accessibility tree.
                     password_response.widget_info(|| {
                         egui::WidgetInfo::labeled(
@@ -2060,25 +2088,27 @@ fn draw_sign_in_card(ui: &mut egui::Ui, app: &mut KattriApp, colors: Palette, er
                         )
                     });
                     if app.saved_sign_in_available != Some(false) {
-                        ui.add_space(8.0);
+                        ui.add_space(if compact { 4.0 } else { 8.0 });
                         ui.checkbox(
                             &mut app.remember_sign_in,
                             ui_text(ids::CONNECT_OPTION_REMEMBER_SIGN_IN),
                         )
                         .on_hover_text(ui_text(ids::CONNECT_NOTE_REMEMBER_SIGN_IN));
                     }
-                    ui.add_space(16.0);
-                    if with_access_name(
+                    ui.add_space(gap);
+                    let submit_resp = with_access_name(
                         ui.button(ui_text(ids::CONNECT_BUTTON_SUBMIT)),
                         egui::Role::Button,
                         ids::ACCESS_CONNECT_SUBMIT,
-                    )
-                    .clicked()
-                    {
+                    );
+                    if submit_resp.has_focus() {
+                        submit_resp.scroll_to_me(None);
+                    }
+                    if submit_resp.clicked() {
                         app.start_connection();
                     }
-                    ui.add_space(8.0);
-                    ui.horizontal(|ui| {
+                    ui.add_space(if compact { 6.0 } else { 8.0 });
+                    ui.horizontal_wrapped(|ui| {
                         if quick_connect_active {
                             if ui
                                 .button(ui_text(ids::CONNECT_BUTTON_CANCEL_QUICK_CONNECT))
@@ -2167,13 +2197,23 @@ fn draw_sign_in_card(ui: &mut egui::Ui, app: &mut KattriApp, colors: Palette, er
                 let server_address_response = ui
                     .add_enabled_ui(!quick_connect_active, |ui| {
                         ui.add_sized(
-                            [ui.available_width(), 40.0],
+                            [ui.available_width(), field_height],
                             egui::TextEdit::singleline(&mut app.server_url)
                                 .hint_text(ui_text(ids::CONNECT_HINT_SERVER_ADDRESS))
                                 .desired_width(f32::INFINITY),
                         )
                     })
                     .inner;
+                if server_address_response.has_focus() {
+                    server_address_response.scroll_to_me(None);
+                    #[cfg(target_os = "android")]
+                    ui.ctx().data_mut(|d| {
+                        d.insert_temp(
+                            egui::Id::unique("tv_active_text_preview"),
+                            ("Server".to_owned(), app.server_url.clone(), None::<usize>),
+                        );
+                    });
+                }
                 server_address_response.widget_info(|| {
                     egui::WidgetInfo::labeled(
                         egui::Role::TextInput,
@@ -5329,7 +5369,7 @@ fn detail_error_panel(
 #[cfg(test)]
 mod detail_error_panel_tests {
     use super::{DetailErrorAction, detail_error_panel};
-    use egui::{Event, Modifiers, PointerButton, Pos2, RawInput, Rect, Shape, Vec2};
+    use egui::{Event, Modifiers, PointerButton, Pos2, Rect, Shape, Vec2};
 
     const NOT_AVAILABLE: &str = "This item is no longer available";
 
@@ -5367,7 +5407,7 @@ mod detail_error_panel_tests {
     ) -> (egui::FullOutput, Option<DetailErrorAction>) {
         let mut action = None;
         let mut output = context.run_ui(
-            RawInput {
+            egui::RawInput {
                 screen_rect: Some(Rect::from_min_size(Pos2::ZERO, Vec2::new(640.0, 360.0))),
                 events,
                 ..Default::default()
@@ -5442,7 +5482,7 @@ mod detail_error_panel_tests {
         app.similar.media = vec![crate::catalog::MediaItem::from_api(similar_dto)];
         let mut visible_artwork = Vec::new();
         let mut output = context.run_ui(
-            RawInput {
+            egui::RawInput {
                 screen_rect: Some(Rect::from_min_size(Pos2::ZERO, Vec2::new(1280.0, 1200.0))),
                 ..Default::default()
             },
@@ -6499,11 +6539,39 @@ fn take_gamepad_action(actions: &mut Vec<NavAction>, accepted: &[NavAction]) -> 
     Some(actions.remove(index))
 }
 
+#[cfg(any(target_os = "android", test))]
+fn handle_tv_back(ctx: &egui::Context, app: &mut KattriApp) {
+    if app.quick_connect.is_some() {
+        app.cancel_quick_connect();
+    } else if app.quick_connect_authorizer_open {
+        app.quick_connect_authorizer_open = false;
+        app.quick_connect_approval_code = Default::default();
+    } else if app.at_tv_root() {
+        ctx.send_viewport_cmd(egui::ViewportCommand::Close);
+    } else {
+        app.navigate_back();
+    }
+}
+
 fn handle_shell_action(
     ctx: &egui::Context,
     app: &mut KattriApp,
     gamepad_actions: &mut Vec<NavAction>,
 ) {
+    #[cfg(target_os = "android")]
+    if !egui::Popup::is_any_open(ctx)
+        && ctx.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::Escape))
+    {
+        handle_tv_back(ctx, app);
+        return;
+    }
+    if !ctx.egui_wants_keyboard_input()
+        && !egui::Popup::is_any_open(ctx)
+        && ctx.input(|i| i.pointer.button_clicked(egui::PointerButton::Extra1))
+    {
+        app.navigate_back();
+        return;
+    }
     let accepted = [NavAction::Back, NavAction::Menu, NavAction::PlayPause];
     let action = (!ctx.egui_wants_keyboard_input())
         .then(|| {
@@ -6512,7 +6580,14 @@ fn handle_shell_action(
         .flatten()
         .or_else(|| take_gamepad_action(gamepad_actions, &accepted));
     match action {
-        Some(NavAction::Back) => app.navigate_back(),
+        Some(NavAction::Back) => {
+            #[cfg(target_os = "android")]
+            if !egui::Popup::is_any_open(ctx) {
+                handle_tv_back(ctx, app);
+            }
+            #[cfg(not(target_os = "android"))]
+            app.navigate_back();
+        }
         Some(NavAction::Menu) => app.navigate_to(Page::Settings),
         Some(NavAction::PlayPause) | None => {}
         Some(
@@ -6523,6 +6598,27 @@ fn handle_shell_action(
             | NavAction::Select,
         ) => {}
     }
+}
+
+#[test]
+fn tv_back_cancels_quick_connect_before_closing_root() {
+    let ctx = egui::Context::default();
+    let mut app = KattriApp::new(ctx.clone());
+    app.navigation.view = AppView::Home;
+    app.quick_connect = Some(crate::sign_in::QuickConnectFlow::new(42));
+    let mut back = || {
+        let mut output = ctx.run_ui(egui::RawInput::default(), |ui| {
+            handle_tv_back(ui.ctx(), &mut app)
+        });
+        output.textures_delta.clear();
+        output.viewport_output[&egui::ViewportId::ROOT]
+            .commands
+            .iter()
+            .any(|command| matches!(command, egui::ViewportCommand::Close))
+    };
+    assert!(!back());
+    assert!(back());
+    assert!(app.quick_connect.is_none());
 }
 
 #[cfg(test)]
@@ -7015,5 +7111,86 @@ mod accessible_name_tests {
             "the connect screen should expose interactive nodes"
         );
         assert!(unnamed.is_empty(), "unnamed controls: {unnamed:?}");
+    }
+
+    #[test]
+    fn mouse_extra1_back_navigates_when_idle_and_respects_text_and_popup_guards() {
+        let context = egui::Context::default();
+        let mut app = KattriApp::new(context.clone());
+        app.set_view(AppView::Library);
+        app.navigate_to(Page::Movies);
+        app.browse.details.selected_item_id = Some("movie-1".to_owned());
+
+        let extra1_click = vec![
+            egui::Event::PointerMoved(egui::pos2(10.0, 10.0)),
+            egui::Event::PointerButton {
+                pos: egui::pos2(10.0, 10.0),
+                button: egui::PointerButton::Extra1,
+                pressed: true,
+                modifiers: egui::Modifiers::NONE,
+            },
+            egui::Event::PointerButton {
+                pos: egui::pos2(10.0, 10.0),
+                button: egui::PointerButton::Extra1,
+                pressed: false,
+                modifiers: egui::Modifiers::NONE,
+            },
+        ];
+
+        // Normal browse state: Extra1 closes the open item details.
+        let mut actions = Vec::new();
+        let mut out = context.run_ui(
+            egui::RawInput {
+                events: extra1_click.clone(),
+                ..Default::default()
+            },
+            |ui| {
+                handle_shell_action(ui.ctx(), &mut app, &mut actions);
+            },
+        );
+        out.textures_delta.clear();
+        assert_eq!(app.browse.details.selected_item_id, None);
+
+        // Open popup: Extra1 must not navigate back.
+        app.browse.details.selected_item_id = Some("movie-2".to_owned());
+        let popup_id = egui::Id::unique("extra1-guard-popup");
+        let mut out = context.run_ui(
+            egui::RawInput {
+                events: extra1_click.clone(),
+                ..Default::default()
+            },
+            |ui| {
+                egui::Popup::open_id(ui.ctx(), popup_id);
+                handle_shell_action(ui.ctx(), &mut app, &mut actions);
+            },
+        );
+        out.textures_delta.clear();
+        assert_eq!(
+            app.browse.details.selected_item_id.as_deref(),
+            Some("movie-2")
+        );
+
+        // Focused text input: Extra1 must not navigate back.
+        let mut text = String::new();
+        let mut out = context.run_ui(egui::RawInput::default(), |ui| {
+            let resp = ui.text_edit_singleline(&mut text);
+            resp.request_focus();
+        });
+        out.textures_delta.clear();
+        let mut out = context.run_ui(
+            egui::RawInput {
+                events: extra1_click,
+                ..Default::default()
+            },
+            |ui| {
+                let _ = ui.text_edit_singleline(&mut text);
+                handle_shell_action(ui.ctx(), &mut app, &mut actions);
+            },
+        );
+        out.textures_delta.clear();
+        assert_eq!(
+            app.browse.details.selected_item_id.as_deref(),
+            Some("movie-2")
+        );
     }
 }

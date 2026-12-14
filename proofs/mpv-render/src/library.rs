@@ -105,7 +105,16 @@ fn platform_candidates() -> Vec<&'static str> {
     {
         vec!["libmpv.so.2", "libmpv.so"]
     }
-    #[cfg(not(any(target_os = "windows", target_os = "macos", target_os = "linux")))]
+    #[cfg(target_os = "android")]
+    {
+        vec!["libmpv.so"]
+    }
+    #[cfg(not(any(
+        target_os = "windows",
+        target_os = "macos",
+        target_os = "linux",
+        target_os = "android"
+    )))]
     {
         Vec::new()
     }

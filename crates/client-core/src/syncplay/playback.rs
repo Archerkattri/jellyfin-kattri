@@ -231,11 +231,10 @@ mod tests {
     }
 
     #[test]
-    fn command_stamped_slightly_ahead_is_applied_later() {
-        // Server time is 300 ms ahead of now: hold at the command position until then.
+    fn command_accepts_jellyfins_one_second_play_lead() {
         let mapped =
-            map_command(unpause(60_000, 1_000_300), CLOCK, 0, false).expect("within tolerance");
-        assert_eq!(mapped.apply_at_local_ms, 300);
+            map_command(unpause(60_000, 1_001_000), CLOCK, 0, false).expect("within tolerance");
+        assert_eq!(mapped.apply_at_local_ms, 1_000);
         assert_eq!(mapped.position_ms, 60_000);
     }
 

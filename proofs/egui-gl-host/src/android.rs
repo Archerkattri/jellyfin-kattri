@@ -1,0 +1,102 @@
+//! NativeActivity bootstrap and Android TV remote input.
+
+use std::{
+    error::Error,
+    sync::{
+        OnceLock,
+        atomic::{AtomicBool, Ordering},
+    },
+};
+
+use jni::{JavaVM, objects::JObject};
+use winit::{
+    event::WindowEvent,
+    event_loop::{EventLoop, EventLoopProxy},
+    keyboard::{Key, KeyCode, NamedKey, PhysicalKey},
+    platform::android::{EventLoopBuilderExtAndroid, activity::AndroidApp},
+};
+
+static LIFECYCLE: OnceLock<EventLoopProxy<super::HostEvent>> = OnceLock::new();
+static DESTROYING: AtomicBool = AtomicBool::new(false);
+
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_org_jetfin_tv_JetfinActivity_requestNativeShutdown(
+    _env: *mut jni::sys::JNIEnv,
+    _class: jni::sys::jclass,
+) {
+    DESTROYING.store(true, Ordering::Release);
+    if let Some(proxy) = LIFECYCLE.get() {
+        let _ = proxy.send_event(super::HostEvent::AndroidDestroy);
+    }
+}
+
+#[unsafe(no_mangle)]
+pub fn android_main(app: AndroidApp) {
+    if let Err(error) = run(app) {
+        super::report_error(format!("Jetfin TV could not start: {error}"));
+    }
+}
+
+fn run(app: AndroidApp) -> Result<(), Box<dyn Error>> {
+    let files_dir = app
+        .internal_data_path()
+        .ok_or("Android app storage unavailable")?;
+    kattri_platform::app_dirs::initialize_android(files_dir);
+
+    // SAFETY: NativeActivity supplies the live process JVM and global activity reference.
+    let vm = unsafe { JavaVM::from_raw(app.vm_as_ptr().cast()) };
+    vm.attach_current_thread(|env| {
+        let raw_activity = app.activity_as_ptr().cast();
+        // SAFETY: NativeActivity keeps the global reference alive while this thread runs.
+        let activity = unsafe { env.as_cast_raw::<JObject>(&raw_activity) }?;
+        let activity = env.new_local_ref(&*activity)?;
+        rustls_platform_verifier::android::init_with_env(env, activity)
+    })?;
+    let event_loop = EventLoop::with_user_event().with_android_app(app).build()?;
+    let _ = LIFECYCLE.set(event_loop.create_proxy());
+    if DESTROYING.load(Ordering::Acquire) {
+        return Ok(());
+    }
+    super::run_host(event_loop)
+}
+
+pub fn map_remote_back(mut event: WindowEvent) -> WindowEvent {
+    if let WindowEvent::KeyboardInput { event, .. } = &mut event
+        && event.logical_key == Key::Named(NamedKey::BrowserBack)
+    {
+        event.logical_key = Key::Named(NamedKey::Escape);
+        event.physical_key = PhysicalKey::Code(KeyCode::Escape);
+    }
+    event
+}
+
+/// Winit's Window follows the activity, but the native handle changes on resume.
+/// Keep the EGL context, egui textures, API worker and navigation together.
+pub(super) fn restore_surface(host: &mut super::GlHost<'_>) -> Result<(), Box<dyn Error>> {
+    use glutin::{
+        config::GetGlConfig,
+        context::PossiblyCurrentGlContext,
+        display::GlDisplay,
+        surface::{SurfaceAttributesBuilder, WindowSurface},
+    };
+    use winit::raw_window_handle::HasWindowHandle;
+
+    let size = host.window.inner_size();
+    let (width, height) = super::nonzero_size(size);
+    let attrs = SurfaceAttributesBuilder::<WindowSurface>::new().build(
+        host.window.window_handle()?.as_raw(),
+        width,
+        height,
+    );
+    let parts = &host.parts;
+    // SAFETY: resumed supplies a fresh native window, released again on suspend.
+    let surface = unsafe {
+        parts
+            .display
+            .create_window_surface(&parts.context.config(), &attrs)?
+    };
+    parts.context.make_current(&surface)?;
+    parts.surface.replace(Some(surface));
+    host.resize(size);
+    Ok(())
+}

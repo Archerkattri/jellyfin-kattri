@@ -334,6 +334,15 @@ impl PreparedPlayback {
         self.url.as_str()
     }
 
+    /// Only standalone video playback can be handed to a desktop process.
+    pub fn external_resume_position(&self) -> Option<Option<i64>> {
+        (self.relay.is_some()
+            && self.live_stream_id().is_none()
+            && !self.is_subtitle_replacement()
+            && !self.is_quality_replacement())
+        .then_some(self.start_time_ticks)
+    }
+
     pub fn into_parts(
         self,
     ) -> (
@@ -4963,7 +4972,13 @@ async fn execute_command(
                             .get_media_segments(
                                 session,
                                 &item_id,
-                                &[MediaSegmentType::Intro, MediaSegmentType::Outro],
+                                &[
+                                    MediaSegmentType::Intro,
+                                    MediaSegmentType::Outro,
+                                    MediaSegmentType::Recap,
+                                    MediaSegmentType::Preview,
+                                    MediaSegmentType::Commercial,
+                                ],
                             )
                             .await
                     }
@@ -8039,7 +8054,7 @@ fn safe_file_part(value: &str) -> String {
 
 /// Writes one subtitle file into the app's cache folder, replacing an older copy.
 fn write_subtitle_file(name: &str, bytes: &[u8]) -> Option<PathBuf> {
-    let folder = directories::ProjectDirs::from("org", "Jellyfin", "Kattri")?
+    let folder = kattri_platform::app_dirs::AppDirs::get()?
         .cache_dir()
         .join("subtitles");
     write_subtitle_file_in(&folder, name, bytes)
@@ -9720,43 +9735,31 @@ async fn tune_live_tv(
     tune_started_at: std::time::Instant,
     relay_http: &mut Option<jellyfin_playback_relay::HttpClient>,
 ) -> Result<PreparedPlayback, String> {
-    let opened = client
-        .open_live_stream(
-            session,
-            channel_id,
-            device_profile,
-            None,
-            None,
-            None,
-            None,
-            None,
-            Some(true),
-            Some(true),
-            None,
-            None,
-        )
+    let request = PlaybackInfoRequest {
+        device_profile: Some(device_profile.clone()),
+        enable_direct_play: Some(true),
+        enable_direct_stream: Some(true),
+        enable_transcoding: Some(true),
+        // Jellyfin obtains the tuner-specific open token during PlaybackInfo.
+        auto_open_live_stream: Some(true),
+        ..PlaybackInfoRequest::default()
+    };
+    let mut response = client
+        .playback_info(session, channel_id, &request)
         .await
         .map_err(live_tune_error)?;
-    let live_stream_id = opened
-        .media_source
-        .live_stream_id
-        .as_deref()
-        .unwrap_or_default()
-        .to_owned();
-
-    let result = async {
-        let request = PlaybackInfoRequest {
-            device_profile: Some(device_profile.clone()),
-            live_stream_id: Some(live_stream_id.clone()),
-            enable_direct_play: Some(true),
-            enable_direct_stream: Some(true),
-            enable_transcoding: Some(true),
-            ..PlaybackInfoRequest::default()
-        };
-        let mut response = client
-            .playback_info(session, channel_id, &request)
-            .await
-            .map_err(live_tune_error)?;
+    response.media_sources.retain(|source| {
+        source
+            .live_stream_id
+            .as_deref()
+            .is_some_and(|id| !id.is_empty())
+    });
+    let opened_ids = response
+        .media_sources
+        .iter()
+        .filter_map(|source| source.live_stream_id.clone())
+        .collect::<std::collections::HashSet<_>>();
+    let result = (|| {
         let selection = kattri_client_core::playback_plan::select_playback_info_source_for_profile(
             &response,
             device_profile,
@@ -9770,18 +9773,11 @@ async fn tune_live_tv(
             }
             kattri_client_core::playback_plan::PlaybackMethod::Transcode => PlayMethod::Transcode,
         };
-        let source = response
-            .media_sources
-            .get_mut(source_index)
-            .ok_or_else(|| "The server's live source is no longer available.".to_owned())?;
-        if source.live_stream_id.is_none() {
-            source.live_stream_id = Some(live_stream_id.clone());
-        }
         let cached = CachedPlaybackInfo {
             request_id: 0,
             item_id: channel_id.to_owned(),
             is_audio: false,
-            request: request.clone(),
+            request,
             response,
         };
         let mut playback = prepare_playback(PlaybackPreparation {
@@ -9797,17 +9793,18 @@ async fn tune_live_tv(
             subtitle_stream_index_override: None,
             relay_http,
         })?;
-        playback.report_metadata.live_stream_id = Some(live_stream_id.clone());
         playback.report_metadata.live_tune_started_at = Some(tune_started_at);
-        if playback.report_metadata.play_session_id.is_none() {
-            playback.report_metadata.play_session_id = opened.play_session_id.clone();
-        }
         Ok(playback)
-    }
-    .await;
+    })();
 
-    if result.is_err() {
-        let _ = client.close_live_stream(session, &live_stream_id).await;
+    let kept_id = result
+        .as_ref()
+        .ok()
+        .and_then(PreparedPlayback::live_stream_id);
+    for id in opened_ids {
+        if kept_id != Some(id.as_str()) {
+            let _ = client.close_live_stream(session, &id).await;
+        }
     }
     result
 }
@@ -10628,23 +10625,12 @@ mod live_tv_worker_tests {
                     "AccessToken": ACCESS_TOKEN,
                 }),
             ),
-            "/LiveStreams/Open" => (
-                200,
-                json!({
-                    "MediaSource": {
-                        "Protocol": "File", "Id": "opened-source", "Container": "mp4",
-                        "SupportsDirectPlay": true, "SupportsDirectStream": true,
-                        "SupportsTranscoding": false, "LiveStreamId": LIVE_STREAM_ID,
-                        "DefaultAudioStreamIndex": 1,
-                    },
-                    "PlaySessionId": "opened-play-session",
-                }),
-            ),
             path if path.ends_with("/PlaybackInfo") => (
                 playback_status,
                 playback_info_body.unwrap_or_else(|| json!({
                     "MediaSources": [{
                         "Protocol": "File", "Id": "negotiated-source", "Container": "mp4",
+                        "LiveStreamId": LIVE_STREAM_ID,
                         "SupportsDirectPlay": false, "SupportsDirectStream": false,
                         "SupportsTranscoding": true,
                         "TranscodingUrl": "/Videos/live/master.m3u8?PrivateFixtureValue=sentinel-private-value",
@@ -10883,18 +10869,15 @@ mod live_tv_worker_tests {
         assert_eq!(metadata.play_method, PlayMethod::Transcode);
 
         let captured = requests.lock().expect("fixture request lock");
-        assert_eq!(captured.len(), 4);
+        assert_eq!(captured.len(), 3);
         assert_eq!(captured[0].path, "/Users/AuthenticateByName");
-        assert_eq!(captured[1].path, "/LiveStreams/Open");
-        assert_eq!(captured[1].body["ItemId"], CHANNEL_ID);
-        assert_eq!(captured[1].body["DeviceProfile"]["Name"], "Jetfin (libmpv)");
         assert_eq!(
-            captured[2].path,
+            captured[1].path,
             format!("/Items/{CHANNEL_ID}/PlaybackInfo")
         );
-        assert_eq!(captured[2].body["LiveStreamId"], LIVE_STREAM_ID);
-        assert!(captured[2].body["DeviceProfile"].is_object());
-        assert!(captured[3].path.starts_with("/Videos/live/master.m3u8"));
+        assert_eq!(captured[1].body["AutoOpenLiveStream"], true);
+        assert_eq!(captured[1].body["DeviceProfile"]["Name"], "Jetfin (libmpv)");
+        assert!(captured[2].path.starts_with("/Videos/live/master.m3u8"));
         drop(captured);
         relay
             .expect("relay handle")
@@ -10905,7 +10888,17 @@ mod live_tv_worker_tests {
 
     #[tokio::test]
     async fn failed_live_negotiation_closes_opened_stream_and_redacts_errors() {
-        let (base_url, requests, fixture) = spawn_fixture(503).await;
+        let (base_url, requests, fixture) = spawn_fixture_with_playback_info(
+            200,
+            Some(json!({
+                "MediaSources": [{
+                    "Id": "unplayable", "LiveStreamId": LIVE_STREAM_ID,
+                    "SupportsDirectPlay": false, "SupportsDirectStream": false,
+                    "SupportsTranscoding": false, "PrivateFixtureValue": PRIVATE_VALUE,
+                }],
+            })),
+        )
+        .await;
         let (client, session) = authenticated_client(&base_url).await;
         let mut state = WorkerState {
             client: Some(client),
@@ -10930,18 +10923,17 @@ mod live_tv_worker_tests {
             panic!("expected playback failure event");
         };
         assert_eq!(request_id, 77);
-        assert_eq!(message, "All tuners are busy.");
+        assert_eq!(message, "The server did not offer a playable live source.");
         assert!(!message.contains(ACCESS_TOKEN));
         assert!(!message.contains(PRIVATE_VALUE));
         let captured = requests.lock().expect("fixture request lock");
-        assert_eq!(captured.len(), 4);
-        assert_eq!(captured[1].path, "/LiveStreams/Open");
+        assert_eq!(captured.len(), 3);
         assert_eq!(
-            captured[2].path,
+            captured[1].path,
             format!("/Items/{CHANNEL_ID}/PlaybackInfo")
         );
         assert_eq!(
-            captured[3].path,
+            captured[2].path,
             format!("/LiveStreams/Close?liveStreamId={LIVE_STREAM_ID}")
         );
         let debug_paths = format!(

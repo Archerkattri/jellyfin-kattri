@@ -1,4 +1,4 @@
-//! Pure intro and outro skip model for one playback item. Given the server's
+//! Pure skip model for one playback item. Given the server's
 //! segments, the playback position, and the item duration, it decides whether a
 //! skip button should be offered, and whether to seek past a segment without a
 //! press. Performs no I/O. The caller fetches the segments, observes the position,
@@ -42,6 +42,9 @@ pub const fn ms_to_ticks(ms: u64) -> u64 {
 pub enum SegmentKind {
     Intro,
     Outro,
+    Recap,
+    Preview,
+    Commercial,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -51,7 +54,7 @@ pub enum SegmentError {
     OutroDelayOutOfRange,
 }
 
-/// One intro or outro segment. Start and end are in ticks, and `end > start`.
+/// One media segment. Start and end are in ticks, and `end > start`.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct MediaSegment {
     id: String,
@@ -82,8 +85,7 @@ impl MediaSegment {
     }
 
     /// Map one server segment (`Id`, `Type`, `StartTicks`, `EndTicks`). Returns
-    /// `None` for anything this model does not use: a type other than `Intro` or
-    /// `Outro`, an empty id, a negative start, or an end not after the start.
+    /// `None` for an unknown type, an empty id, a negative start, or invalid bounds.
     pub fn from_server(
         id: &str,
         segment_type: &str,
@@ -93,6 +95,9 @@ impl MediaSegment {
         let kind = match segment_type {
             "Intro" => SegmentKind::Intro,
             "Outro" => SegmentKind::Outro,
+            "Recap" => SegmentKind::Recap,
+            "Preview" => SegmentKind::Preview,
+            "Commercial" => SegmentKind::Commercial,
             _ => return None,
         };
         let start = u64::try_from(start_ticks).ok()?;
@@ -122,6 +127,7 @@ impl MediaSegment {
 pub struct SkipSettings {
     button_intro: bool,
     button_outro: bool,
+    extra_buttons: bool,
     auto_intro: bool,
     auto_outro: bool,
     outro_delay_ms: u32,
@@ -141,10 +147,16 @@ impl SkipSettings {
         Ok(Self {
             button_intro,
             button_outro,
+            extra_buttons: false,
             auto_intro,
             auto_outro,
             outro_delay_ms,
         })
+    }
+
+    pub fn with_extra_buttons(mut self, enabled: bool) -> Self {
+        self.extra_buttons = enabled;
+        self
     }
 
     /// True when the skip button for this type should be shown.
@@ -152,6 +164,9 @@ impl SkipSettings {
         match kind {
             SegmentKind::Intro => self.button_intro,
             SegmentKind::Outro => self.button_outro,
+            SegmentKind::Recap | SegmentKind::Preview | SegmentKind::Commercial => {
+                self.extra_buttons
+            }
         }
     }
 
@@ -162,6 +177,7 @@ impl SkipSettings {
             && match kind {
                 SegmentKind::Intro => self.auto_intro,
                 SegmentKind::Outro => self.auto_outro,
+                SegmentKind::Recap | SegmentKind::Preview | SegmentKind::Commercial => false,
             }
     }
 
@@ -172,7 +188,7 @@ impl SkipSettings {
     /// True when the segments endpoint should be requested. With both button
     /// switches off it is not requested at all.
     pub fn fetch_needed(&self) -> bool {
-        self.button_intro || self.button_outro
+        self.button_intro || self.button_outro || self.extra_buttons
     }
 }
 
@@ -213,10 +229,10 @@ fn seek_target(
         return None;
     }
     let trigger = match segment.kind {
-        SegmentKind::Intro => segment.start_ticks,
         SegmentKind::Outro => segment
             .start_ticks
             .saturating_add(ms_to_ticks(u64::from(settings.outro_delay_ms))),
+        _ => segment.start_ticks,
     };
     let trigger_until = segment
         .end_ticks
@@ -306,6 +322,7 @@ pub struct SegmentSkipper {
     item_id: Option<String>,
     segments: Vec<MediaSegment>,
     skipped: BTreeSet<String>,
+    auto_skip_undo: Option<(u64, u64)>,
 }
 
 impl SegmentSkipper {
@@ -317,12 +334,24 @@ impl SegmentSkipper {
         self.item_id.as_deref()
     }
 
+    /// Start of the final server-marked outro that begins before playback ends.
+    pub fn final_outro_start(&self, duration_ticks: u64) -> Option<u64> {
+        self.segments
+            .iter()
+            .filter(|segment| {
+                segment.kind == SegmentKind::Outro && segment.start_ticks < duration_ticks
+            })
+            .map(|segment| segment.start_ticks)
+            .max()
+    }
+
     /// Replace the segments for `item_id`. Moving to a different item clears the
     /// skipped ids. The caller drops responses for an item that is no longer
     /// current, before calling this.
     pub fn load(&mut self, item_id: &str, segments: Vec<MediaSegment>) {
         if self.item_id.as_deref() != Some(item_id) {
             self.skipped.clear();
+            self.auto_skip_undo = None;
             self.item_id = Some(item_id.to_owned());
         }
         self.segments = segments;
@@ -344,7 +373,24 @@ impl SegmentSkipper {
             settings,
         )?;
         self.skipped.insert(decision.segment_id.clone());
+        self.auto_skip_undo = Some((position_ticks, decision.seek_to_ticks));
         Some(decision)
+    }
+
+    /// The pre-skip position while playback is still near the landing point.
+    pub fn auto_skip_undo(&mut self, position_ticks: u64) -> Option<u64> {
+        let (before, landing) = self.auto_skip_undo?;
+        // A position update from the player can lag the skip command.
+        let end = landing.saturating_add(ms_to_ticks(10_000));
+        if position_ticks < before || position_ticks >= end {
+            self.auto_skip_undo = None;
+            return None;
+        }
+        (position_ticks >= landing.saturating_sub(ms_to_ticks(500))).then_some(before)
+    }
+
+    pub fn clear_auto_skip_undo(&mut self) {
+        self.auto_skip_undo = None;
     }
 
     /// The skip the button should offer now. Nothing is recorded until the user
@@ -367,6 +413,7 @@ impl SegmentSkipper {
     /// Record that the user skipped this segment, so it is not offered again in
     /// this item.
     pub fn mark_skipped(&mut self, segment_id: &str) {
+        self.auto_skip_undo = None;
         self.skipped.insert(segment_id.to_owned());
     }
 }
@@ -525,6 +572,24 @@ mod tests {
     }
 
     #[test]
+    fn undo_returns_to_the_pre_skip_position_without_rearming_the_segment() {
+        let mut skipper = SegmentSkipper::new();
+        let settings = intro_auto();
+        skipper.load("episode", vec![intro(10, 30)]);
+        assert!(skipper.pick(12 * SECOND, None, &settings).is_some());
+        assert_eq!(skipper.auto_skip_undo(12 * SECOND), None);
+        assert_eq!(skipper.auto_skip_undo(30 * SECOND), Some(12 * SECOND));
+        skipper.clear_auto_skip_undo();
+        assert_eq!(skipper.auto_skip_undo(30 * SECOND), None);
+        assert!(skipper.pick(12 * SECOND, None, &settings).is_none());
+
+        skipper.load("next", vec![intro(10, 30)]);
+        assert!(skipper.pick(13 * SECOND, None, &settings).is_some());
+        assert_eq!(skipper.auto_skip_undo(40 * SECOND), None);
+        assert_eq!(skipper.auto_skip_undo(30 * SECOND), None);
+    }
+
+    #[test]
     fn button_shows_without_an_automatic_seek() {
         let mut skipper = SegmentSkipper::new();
         skipper.load("episode-1", vec![intro(10, 30)]);
@@ -588,8 +653,8 @@ mod tests {
 
     #[test]
     fn unknown_types_are_ignored_by_the_server_mapping() {
-        assert!(MediaSegment::from_server("a", "Recap", 0, SECOND_I).is_none());
-        assert!(MediaSegment::from_server("b", "Commercial", 0, SECOND_I).is_none());
+        assert!(MediaSegment::from_server("a", "Recap", 0, SECOND_I).is_some());
+        assert!(MediaSegment::from_server("b", "Commercial", 0, SECOND_I).is_some());
         assert!(MediaSegment::from_server("c", "Unknown", 0, SECOND_I).is_none());
         assert!(MediaSegment::from_server("d", "Intro", 0, SECOND_I).is_some());
         assert!(MediaSegment::from_server("e", "Outro", 0, SECOND_I).is_some());

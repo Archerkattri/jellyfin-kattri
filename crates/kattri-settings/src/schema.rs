@@ -696,6 +696,8 @@ pub struct PlaybackSettings {
     pub skip_intro: bool,
     /// Legacy `video.skip_outro`. Shows a skip button for server outro segments (M2-08).
     pub skip_outro: bool,
+    /// Offer manual skip actions for server-marked recaps, previews, and ads.
+    pub show_extra_skip_buttons: bool,
     /// Seek past an intro without a press. Applies only when `skip_intro` is also on (M2-08).
     pub auto_skip_intro: bool,
     /// Seek past an outro without a press. Applies only when `skip_outro` is also on (M2-08).
@@ -731,6 +733,7 @@ impl Default for PlaybackSettings {
             demuxer_readahead_secs: 5,
             skip_intro: false,
             skip_outro: false,
+            show_extra_skip_buttons: false,
             auto_skip_intro: false,
             auto_skip_outro: false,
             outro_delay_ms: 0,

@@ -36,6 +36,7 @@ device-id
 **/*.md
 !/packaging/*/LICENSE.md
 !/packaging/*/libmpv-licenses/LICENSE.md
+!/packaging/android-tv/README.md
 !/README.md
 !/CHANGELOG.md
 

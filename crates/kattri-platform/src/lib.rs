@@ -14,6 +14,7 @@
 //! - Secrets are carried in [`Secret`], which redacts `Debug` and zeroes its buffer on drop.
 //!   Credentials must never be written to the settings file (`kattri-settings`).
 
+pub mod app_dirs;
 pub mod memory;
 mod os_credentials;
 mod power;

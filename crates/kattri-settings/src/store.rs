@@ -212,6 +212,7 @@ fn preserve_unknown_fields(table: &mut toml::Table) {
                 "demuxer_readahead_secs",
                 "skip_intro",
                 "skip_outro",
+                "show_extra_skip_buttons",
                 "auto_skip_intro",
                 "auto_skip_outro",
                 "outro_delay_ms",

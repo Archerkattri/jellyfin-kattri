@@ -204,6 +204,10 @@ pub(super) fn playback_page(ui: &mut Ui, app: &mut KattriApp, colors: Palette) {
             &mut playback.auto_skip_outro,
             ui_text(ids::SETTINGS_MEDIA_CREDITS_AUTO),
         );
+        ui.checkbox(
+            &mut playback.show_extra_skip_buttons,
+            "Show skip buttons for recaps, previews, and ads",
+        );
         ui.add(
             egui::Slider::new(&mut playback.outro_delay_ms, 0..=OUTRO_DELAY_MS_MAX)
                 .step_by(1_000.0)
@@ -228,19 +232,19 @@ pub(super) fn playback_page(ui: &mut Ui, app: &mut KattriApp, colors: Palette) {
             egui::Slider::new(&mut playback.resume_rewind_seconds, 0..=120)
                 .text(ui_text(ids::SETTINGS_MEDIA_RESUME_REWIND)),
         );
-        ui.add_enabled(
-            false,
-            egui::Checkbox::new(
+        #[cfg(any(target_os = "windows", target_os = "macos", target_os = "linux"))]
+        {
+            ui.checkbox(
                 &mut playback.external_player,
                 ui_text(ids::SETTINGS_MEDIA_EXTERNAL_PLAYER),
-            ),
-        );
-        muted(
-            ui,
-            colors,
-            "Unavailable: external-player handoff is not implemented in this build.",
-            12.0,
-        );
+            );
+            muted(
+                ui,
+                colors,
+                "Uses MPV or VLC for standalone videos. External playback does not report progress to Jellyfin.",
+                12.0,
+            );
+        }
 
         let mut megabits = playback.max_streaming_bitrate / 1_000_000;
         let previous = megabits;

@@ -308,8 +308,7 @@ fn read_envelope(path: &Path) -> Result<String, String> {
 
 /// The per-user update folder, next to the app's other local data.
 fn default_store_dir() -> Option<PathBuf> {
-    directories::ProjectDirs::from("org", "Jellyfin", "Kattri")
-        .map(|dirs| dirs.data_local_dir().join("update-store"))
+    kattri_platform::app_dirs::AppDirs::get().map(|dirs| dirs.data_local_dir().join("update-store"))
 }
 
 #[cfg(test)]

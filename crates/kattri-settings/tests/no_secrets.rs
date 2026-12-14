@@ -37,6 +37,7 @@ fn populated() -> Settings {
         demuxer_readahead_secs: 20,
         skip_intro: true,
         skip_outro: true,
+        show_extra_skip_buttons: true,
         auto_skip_intro: true,
         auto_skip_outro: true,
         outro_delay_ms: 30_000,

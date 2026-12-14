@@ -45,8 +45,7 @@ struct StoredProfiles {
 
 /// Default per-user config path for `user_profiles.json`.
 pub(crate) fn default_profiles_path() -> Option<PathBuf> {
-    directories::ProjectDirs::from("org", "Jellyfin", "Kattri")
-        .map(|dirs| dirs.config_dir().join(PROFILES_FILE_NAME))
+    kattri_platform::app_dirs::AppDirs::get().map(|dirs| dirs.config_dir().join(PROFILES_FILE_NAME))
 }
 
 fn normalize_server_url(url: &str) -> String {

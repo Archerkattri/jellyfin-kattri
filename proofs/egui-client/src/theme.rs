@@ -58,18 +58,17 @@ fn publish_custom_theme(custom: CustomTheme) {
 fn current_preset() -> ThemePreset {
     match CURRENT_PRESET.load(Ordering::Relaxed) {
         1 => ThemePreset::WarmDark,
+        2 => ThemePreset::Light,
         _ => ThemePreset::JellyfinDark,
     }
 }
 
 /// Set the preset used by the existing shared palette and apply entry points.
-///
-/// Light mode is retired: the Light and System presets are still accepted so old settings files
-/// keep loading, but both resolve to Jellyfin Dark. Only the two dark presets remain selectable.
 pub fn set_current_preset(preset: ThemePreset) {
     let value = match preset {
         ThemePreset::WarmDark => 1,
-        ThemePreset::JellyfinDark | ThemePreset::Light | ThemePreset::System => 0,
+        ThemePreset::Light => 2,
+        ThemePreset::JellyfinDark | ThemePreset::System => 0,
     };
     CURRENT_PRESET.store(value, Ordering::Relaxed);
 }
@@ -136,7 +135,7 @@ pub fn active_palette() -> Palette {
 pub fn palette_for(preset: ThemePreset) -> Palette {
     {
         match preset {
-            ThemePreset::JellyfinDark | ThemePreset::Light | ThemePreset::System => Palette {
+            ThemePreset::JellyfinDark | ThemePreset::System => Palette {
                 background: NIGHT_SLATE,
                 panel: PANEL,
                 raised: RAISED,
@@ -147,6 +146,18 @@ pub fn palette_for(preset: ThemePreset) -> Palette {
                 divider: Color32::from_rgb(0x2C, 0x2C, 0x2F),
                 warning: WARNING_TEXT,
                 danger: DANGER_TEXT,
+            },
+            ThemePreset::Light => Palette {
+                background: Color32::from_rgb(0xF4, 0xF5, 0xF7),
+                panel: Color32::from_rgb(0xFF, 0xFF, 0xFF),
+                raised: Color32::from_rgb(0xE6, 0xE8, 0xEE),
+                text: Color32::from_rgb(0x12, 0x13, 0x18),
+                muted: Color32::from_rgb(0x55, 0x5B, 0x68),
+                accent: Color32::from_rgb(0xC4, 0x12, 0x18),
+                focus: Color32::from_rgb(0x1F, 0x29, 0x37),
+                divider: Color32::from_rgb(0xD0, 0xD4, 0xDD),
+                warning: Color32::from_rgb(0x9A, 0x58, 0x00),
+                danger: Color32::from_rgb(0xB9, 0x1C, 0x1C),
             },
             ThemePreset::WarmDark => Palette {
                 background: Color32::from_rgb(0x18, 0x12, 0x10),
@@ -411,14 +422,19 @@ fn apply_to_context(
     let colors = palette_for_customization(preset, custom);
     let custom_surfaces =
         custom.enabled && (custom.background.is_some() || custom.surface.is_some());
-    // Light mode is retired; the interface is always dark. Old Light/System settings still load
-    // but resolve to Jellyfin Dark above.
-    ctx.set_theme(egui::ThemePreference::Dark);
+    let light_mode = preset == ThemePreset::Light;
+    ctx.set_theme(if light_mode {
+        egui::ThemePreference::Light
+    } else {
+        egui::ThemePreference::Dark
+    });
     ctx.global_style_mut(|style| {
         let hover_fill = if custom_surfaces {
             colors.raised
         } else if preset == ThemePreset::WarmDark {
             Color32::from_rgb(0x4A, 0x35, 0x28)
+        } else if light_mode {
+            colors.raised
         } else {
             HOVER_FILL
         };
@@ -427,12 +443,15 @@ fn apply_to_context(
         } else {
             match preset {
                 ThemePreset::WarmDark => Color32::from_rgb(0x4A, 0x35, 0x28),
-                ThemePreset::JellyfinDark | ThemePreset::Light | ThemePreset::System => {
-                    SELECTION_BLUE
-                }
+                ThemePreset::Light => Color32::from_rgb(0xDC, 0xE2, 0xEE),
+                ThemePreset::JellyfinDark | ThemePreset::System => SELECTION_BLUE,
             }
         };
-        style.visuals = egui::Visuals::dark();
+        style.visuals = if light_mode {
+            egui::Visuals::light()
+        } else {
+            egui::Visuals::dark()
+        };
         style.visuals.panel_fill = colors.background;
         style.visuals.window_fill = if custom_surfaces {
             Color32::from_rgba_unmultiplied(
@@ -443,15 +462,24 @@ fn apply_to_context(
             )
         } else if preset == ThemePreset::WarmDark {
             Color32::from_rgba_unmultiplied(0x27, 0x1B, 0x16, 242)
+        } else if light_mode {
+            Color32::from_rgba_unmultiplied(0xFF, 0xFF, 0xFF, 246)
         } else {
             Color32::from_rgba_unmultiplied(24, 26, 32, 242)
         };
-        style.visuals.window_stroke = Stroke::new(1.0, Color32::from_white_alpha(28));
+        style.visuals.window_stroke = Stroke::new(
+            1.0,
+            if light_mode {
+                colors.divider
+            } else {
+                Color32::from_white_alpha(28)
+            },
+        );
         style.visuals.popup_shadow = egui::epaint::Shadow {
             offset: [0, 8],
             blur: 20,
             spread: 0,
-            color: Color32::from_black_alpha(140),
+            color: Color32::from_black_alpha(if light_mode { 48 } else { 140 }),
         };
         style.visuals.window_shadow = style.visuals.popup_shadow;
         style.visuals.extreme_bg_color = colors.background;
@@ -459,6 +487,8 @@ fn apply_to_context(
             colors.panel
         } else if preset == ThemePreset::WarmDark {
             Color32::from_rgb(0x30, 0x22, 0x1B)
+        } else if light_mode {
+            colors.panel
         } else {
             FIELD
         });
@@ -521,13 +551,13 @@ fn apply_to_context(
 fn resolve_preset(preset: ThemePreset) -> ThemePreset {
     match preset {
         ThemePreset::WarmDark => ThemePreset::WarmDark,
-        ThemePreset::JellyfinDark | ThemePreset::Light | ThemePreset::System => {
-            ThemePreset::JellyfinDark
-        }
+        ThemePreset::Light => ThemePreset::Light,
+        ThemePreset::JellyfinDark | ThemePreset::System => ThemePreset::JellyfinDark,
     }
 }
 
 /// Scale the whole interface to the chosen size. egui repaints only when the factor changes.
+#[cfg(any(test, not(target_os = "android")))]
 pub fn apply_interface_size(ctx: &egui::Context, size: kattri_settings::InterfaceSize) {
     let factor = size.zoom_factor();
     if (ctx.zoom_factor() - factor).abs() > f32::EPSILON {
@@ -920,32 +950,24 @@ mod tests {
     }
 
     #[test]
-    fn light_mode_is_retired_and_every_saved_preset_stays_dark() {
-        let dark = palette_for(ThemePreset::JellyfinDark);
-        assert_eq!(palette_for(ThemePreset::Light), dark);
-        assert_eq!(palette_for(ThemePreset::System), dark);
+    fn light_and_dark_presets_keep_accessible_contrast() {
+        let light = palette_for(ThemePreset::Light);
+        assert!(contrast_ratio(light.text, light.background) >= 4.5);
+        assert!(contrast_ratio(light.text, light.panel) >= 4.5);
+        assert!(contrast_ratio(light.muted, light.background) >= 4.5);
 
         let ctx = egui::Context::default();
-        for (preset, system) in [
-            (ThemePreset::System, egui::Theme::Light),
-            (ThemePreset::System, egui::Theme::Dark),
-            (ThemePreset::Light, egui::Theme::Light),
-        ] {
-            let mut output = ctx.run_ui(
-                egui::RawInput {
-                    system_theme: Some(system),
-                    ..egui::RawInput::default()
-                },
-                |ui| {
-                    apply_to_context(ui.ctx(), preset, true, CustomTheme::default(), false);
-                    assert!(
-                        ui.ctx().global_style().visuals.dark_mode,
-                        "{preset:?} with {system:?} must stay dark"
-                    );
-                },
+        let mut out = ctx.run_ui(egui::RawInput::default(), |ui| {
+            apply_to_context(
+                ui.ctx(),
+                ThemePreset::Light,
+                true,
+                CustomTheme::default(),
+                false,
             );
-            output.textures_delta.clear();
-        }
+            assert!(!ui.ctx().global_style().visuals.dark_mode);
+        });
+        out.textures_delta.clear();
     }
 
     #[test]

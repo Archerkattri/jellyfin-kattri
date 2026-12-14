@@ -272,9 +272,12 @@ pub fn skip_settings(playback: &PlaybackSettings) -> Result<SkipSettings, Segmen
         playback.auto_skip_outro,
         playback.outro_delay_ms,
     )
+    .map(|settings| settings.with_extra_buttons(playback.show_extra_skip_buttons))
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
+// Desktop-only Fullscreen and PipToggle variants are hidden on Android TV.
+#[cfg_attr(target_os = "android", allow(dead_code))]
 enum ControlId {
     SeekBar,
     PlayPause,
@@ -1110,7 +1113,15 @@ fn draw_controls(
 ) -> Vec<PlayerControlAction> {
     let opacity = view.opacity.clamp(0.0, 1.0);
     let seek_available = view.seek_enabled && view.duration.is_some_and(|d| !d.is_zero());
+    #[cfg(not(target_os = "android"))]
     let mut actions = keyboard_seek_actions(ui.ctx(), seek_available);
+    #[cfg(target_os = "android")]
+    let mut actions = if ui.ctx().memory(|m| m.focused().is_none()) {
+        keyboard_seek_actions(ui.ctx(), seek_available)
+    } else {
+        Vec::new()
+    };
+    #[cfg(not(target_os = "android"))]
     if let Some(volume) = view.volume_percent
         && !ui.ctx().egui_wants_keyboard_input()
         && !egui::Popup::is_any_open(ui.ctx())
@@ -1134,6 +1145,7 @@ fn draw_controls(
     // The automatic switch is checked first inside `pick`. It records the skip, so the same
     // segment is not seeked to again. Otherwise the button is offered for this frame.
     let mut offered: Option<SkipDecision> = None;
+    let mut undo_skip = None;
     if let Some(controls) = skip.as_mut()
         && view.seek_enabled
     {
@@ -1150,6 +1162,7 @@ fn draw_controls(
             offered = controls
                 .skipper
                 .button(position, duration, &controls.settings);
+            undo_skip = controls.skipper.auto_skip_undo(position);
         }
     }
 
@@ -1260,7 +1273,7 @@ fn draw_controls(
                 }
 
                 let (play_icon, play_accessible) = transport_icon(view.paused);
-                if primary_icon_button(
+                let play_resp = primary_icon_button(
                     ui,
                     play_icon,
                     play_accessible,
@@ -1268,9 +1281,12 @@ fn draw_controls(
                     primary_size,
                     opacity,
                     |rect| observe(ControlId::PlayPause, rect),
-                )
-                .clicked()
-                {
+                );
+                #[cfg(target_os = "android")]
+                if opacity > 0.5 && ui.ctx().memory(|m| m.focused().is_none()) {
+                    play_resp.request_focus();
+                }
+                if play_resp.clicked() {
                     actions.push(PlayerControlAction::TogglePause);
                 }
 
@@ -1377,7 +1393,19 @@ fn draw_controls(
                     }
                 }
 
-                if let Some(decision) = offered.as_ref() {
+                if let Some(position) = undo_skip {
+                    let label = "Undo skip";
+                    if labeled_button(ui, label, label, true, opacity, |rect| {
+                        observe(ControlId::SkipSegment, rect);
+                    }) {
+                        if let Some(controls) = skip.as_mut() {
+                            controls.skipper.clear_auto_skip_undo();
+                        }
+                        actions.push(PlayerControlAction::SeekAbsolute(ticks_to_duration(
+                            position,
+                        )));
+                    }
+                } else if let Some(decision) = offered.as_ref() {
                     let label = skip_label(decision.kind);
                     if labeled_button(ui, label, label, true, opacity, |rect| {
                         observe(ControlId::SkipSegment, rect);
@@ -1394,6 +1422,7 @@ fn draw_controls(
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                     ui.spacing_mut().item_spacing = egui::vec2(spacing, 4.0);
 
+                    #[cfg(not(target_os = "android"))]
                     if layout.compact {
                         let (fullscreen_icon, fullscreen_accessible) =
                             fullscreen_icon_label(view.fullscreen);
@@ -2771,16 +2800,19 @@ fn skip_label(kind: SegmentKind) -> &'static str {
     match kind {
         SegmentKind::Intro => "Skip intro",
         SegmentKind::Outro => "Skip outro",
+        SegmentKind::Recap => "Skip recap",
+        SegmentKind::Preview => "Skip preview",
+        SegmentKind::Commercial => "Skip ad",
     }
 }
 
 /// Jellyfin ticks are 100 ns. The conversion saturates instead of failing, which real media
 /// positions never reach.
-fn duration_to_ticks(time: Duration) -> u64 {
+pub(crate) fn duration_to_ticks(time: Duration) -> u64 {
     u64::try_from(time.as_nanos() / 100).unwrap_or(u64::MAX)
 }
 
-fn ticks_to_duration(ticks: u64) -> Duration {
+pub(crate) fn ticks_to_duration(ticks: u64) -> Duration {
     Duration::from_nanos(ticks.saturating_mul(100))
 }
 

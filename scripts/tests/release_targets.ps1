@@ -621,7 +621,7 @@ try {
     }
 
     $appSource = Get-Content 'proofs/egui-client/src/app.rs' -Raw
-    $hostSource = Get-Content 'proofs/egui-gl-host/src/main.rs' -Raw
+    $hostSource = Get-Content 'proofs/egui-gl-host/src/host.rs' -Raw
     $macosLinks = Get-Content 'proofs/egui-gl-host/src/macos_links.rs' -Raw
     foreach ($requiredMacLinkTest in @(
         'accepts_a_valid_review_intent_without_interpreting_playback_actions',

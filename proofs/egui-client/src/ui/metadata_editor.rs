@@ -150,6 +150,45 @@ fn split_list(text: &str) -> Vec<String> {
         .collect()
 }
 
+const REMOTE_IMAGES_PER_PAGE: usize = 12;
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+enum RemoteImageOrder {
+    #[default]
+    Provider,
+    Resolution,
+    Votes,
+}
+
+impl RemoteImageOrder {
+    const ALL: [Self; 3] = [Self::Provider, Self::Resolution, Self::Votes];
+
+    fn label(self) -> &'static str {
+        match self {
+            Self::Provider => "Provider order",
+            Self::Resolution => "Highest resolution",
+            Self::Votes => "Most votes",
+        }
+    }
+
+    fn indices(self, images: &[RemoteImage]) -> Vec<usize> {
+        let mut indices: Vec<_> = (0..images.len()).collect();
+        match self {
+            Self::Provider => {}
+            Self::Resolution => indices.sort_by_key(|&index| {
+                let image = &images[index];
+                std::cmp::Reverse(
+                    u64::from(image.width.unwrap_or(0)) * u64::from(image.height.unwrap_or(0)),
+                )
+            }),
+            Self::Votes => {
+                indices.sort_by_key(|&index| std::cmp::Reverse(images[index].vote_count))
+            }
+        }
+        indices
+    }
+}
+
 /// One open administrator dialog.
 pub(crate) struct MetadataEditor {
     pub item_id: String,
@@ -168,6 +207,8 @@ pub(crate) struct MetadataEditor {
     remote_type: ImageType,
     all_languages: bool,
     remote: Option<Vec<RemoteImage>>,
+    remote_order: RemoteImageOrder,
+    remote_page: usize,
     confirm_delete: Option<ItemImage>,
     /// Loaded previews by key; `None` while one is on its way or failed.
     thumbnails: HashMap<String, Option<egui::TextureHandle>>,
@@ -193,6 +234,8 @@ impl MetadataEditor {
             remote_type: ImageType::Primary,
             all_languages: false,
             remote: None,
+            remote_order: RemoteImageOrder::default(),
+            remote_page: 0,
             confirm_delete: None,
             thumbnails: HashMap::new(),
         };
@@ -269,16 +312,9 @@ impl MetadataEditor {
                 }
             }
             MetadataReply::RemoteImages(remote) => {
-                let requests = remote
-                    .iter()
-                    .map(|image| image.thumbnail_url.clone().unwrap_or(image.url.clone()))
-                    .filter_map(|url| self.thumbnail_request(ThumbnailSource::Remote(url)))
-                    .collect();
                 self.remote = Some(remote);
-                EditorOutcome {
-                    requests,
-                    close: None,
-                }
+                self.remote_page = 0;
+                EditorOutcome::default()
             }
             MetadataReply::ImagesChanged => {
                 self.busy = true;
@@ -584,33 +620,39 @@ impl MetadataEditor {
         });
         ui.add_space(12.0);
         ui.label(egui::RichText::new(ui_text(ids::METADATA_BROWSE_REMOTE)).strong());
+        let filters = (self.remote_type, self.all_languages);
         ui.horizontal(|ui| {
-            ui.label(ui_text(ids::METADATA_IMAGE_TYPE));
-            egui::ComboBox::from_id_salt("kattri-remote-image-type")
-                .selected_text(self.remote_type.as_str())
-                .show_ui(ui, |ui| {
-                    for &kind in ImageType::ALL {
-                        ui.selectable_value(&mut self.remote_type, kind, kind.as_str());
-                    }
-                });
-            ui.checkbox(
-                &mut self.all_languages,
-                ui_text(ids::METADATA_ALL_LANGUAGES),
-            );
-            if ui
-                .add_enabled(!self.busy, egui::Button::new(ui_text(ids::METADATA_SEARCH)))
-                .clicked()
-            {
-                self.busy = true;
-                self.error = None;
-                outcome
-                    .requests
-                    .push(EditorRequest::Op(MetadataOp::RemoteImages {
-                        image_type: self.remote_type,
-                        all_languages: self.all_languages,
-                    }));
-            }
+            ui.add_enabled_ui(!self.busy, |ui| {
+                ui.label(ui_text(ids::METADATA_IMAGE_TYPE));
+                egui::ComboBox::from_id_salt("kattri-remote-image-type")
+                    .selected_text(self.remote_type.as_str())
+                    .show_ui(ui, |ui| {
+                        for &kind in ImageType::ALL {
+                            ui.selectable_value(&mut self.remote_type, kind, kind.as_str());
+                        }
+                    });
+                ui.checkbox(
+                    &mut self.all_languages,
+                    ui_text(ids::METADATA_ALL_LANGUAGES),
+                );
+                if ui
+                    .add_enabled(!self.busy, egui::Button::new(ui_text(ids::METADATA_SEARCH)))
+                    .clicked()
+                {
+                    self.busy = true;
+                    self.error = None;
+                    outcome
+                        .requests
+                        .push(EditorRequest::Op(MetadataOp::RemoteImages {
+                            image_type: self.remote_type,
+                            all_languages: self.all_languages,
+                        }));
+                }
+            })
         });
+        if filters != (self.remote_type, self.all_languages) {
+            self.remote = None;
+        }
         let Some(remote) = self.remote.as_ref() else {
             return;
         };
@@ -618,11 +660,55 @@ impl MetadataEditor {
             ui.label(ui_text(ids::METADATA_REMOTE_EMPTY));
             return;
         }
+        let previous_order = self.remote_order;
+        egui::ComboBox::from_id_salt("kattri-remote-image-order")
+            .selected_text(self.remote_order.label())
+            .show_ui(ui, |ui| {
+                for order in RemoteImageOrder::ALL {
+                    ui.selectable_value(&mut self.remote_order, order, order.label());
+                }
+            });
+        if previous_order != self.remote_order {
+            self.remote_page = 0;
+        }
+        let page_count = remote.len().div_ceil(REMOTE_IMAGES_PER_PAGE);
+        if page_count > 1 {
+            ui.horizontal(|ui| {
+                if ui
+                    .add_enabled(
+                        self.remote_page > 0,
+                        egui::Button::new(ui_text(ids::METADATA_PREVIOUS)),
+                    )
+                    .clicked()
+                {
+                    self.remote_page -= 1;
+                }
+                ui.label(format!("{} / {page_count}", self.remote_page + 1));
+                if ui
+                    .add_enabled(
+                        self.remote_page + 1 < page_count,
+                        egui::Button::new(ui_text(ids::METADATA_NEXT)),
+                    )
+                    .clicked()
+                {
+                    self.remote_page += 1;
+                }
+            });
+        }
         let mut chosen = None;
+        let mut previews = Vec::new();
+        let indices = self.remote_order.indices(remote);
         ui.horizontal_wrapped(|ui| {
-            for (index, image) in remote.iter().enumerate() {
+            for index in indices
+                .into_iter()
+                .skip(self.remote_page * REMOTE_IMAGES_PER_PAGE)
+                .take(REMOTE_IMAGES_PER_PAGE)
+            {
+                let image = &remote[index];
                 let url = image.thumbnail_url.clone().unwrap_or(image.url.clone());
-                let key = thumbnail_key(&ThumbnailSource::Remote(url));
+                let source = ThumbnailSource::Remote(url);
+                let key = thumbnail_key(&source);
+                previews.push(source);
                 ui.vertical(|ui| {
                     ui.set_width(130.0);
                     preview(ui, self.thumbnails.get(&key), 120.0);
@@ -632,6 +718,9 @@ impl MetadataEditor {
                     }
                     if let Some(language) = &image.language {
                         caption.push_str(&format!(" · {language}"));
+                    }
+                    if let Some(votes) = image.vote_count {
+                        caption.push_str(&format!(" · {votes} votes"));
                     }
                     ui.small(caption);
                     if ui
@@ -655,6 +744,11 @@ impl MetadataEditor {
                     url: image.url.clone(),
                 }));
         }
+        outcome.requests.extend(
+            previews
+                .into_iter()
+                .filter_map(|source| self.thumbnail_request(source)),
+        );
     }
 
     fn delete_confirmation(&mut self, ctx: &egui::Context, outcome: &mut EditorOutcome) {
@@ -771,6 +865,19 @@ pub(crate) fn thumbnail_key(source: &ThumbnailSource) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn remote_artwork_sorting_keeps_indices_for_the_original_images() {
+        let images: Vec<RemoteImage> = serde_json::from_value(serde_json::json!([
+            {"Url":"first", "Width":200, "Height":100, "VoteCount":4},
+            {"Url":"second", "Width":400, "Height":300, "VoteCount":2},
+            {"Url":"third", "Width":250, "Height":100, "VoteCount":2}
+        ]))
+        .expect("remote images");
+        assert_eq!(RemoteImageOrder::Provider.indices(&images), [0, 1, 2]);
+        assert_eq!(RemoteImageOrder::Resolution.indices(&images), [1, 2, 0]);
+        assert_eq!(RemoteImageOrder::Votes.indices(&images), [0, 1, 2]);
+    }
 
     fn loaded_editor(mode: EditorMode) -> MetadataEditor {
         let (mut editor, outcome) = MetadataEditor::open("m1".into(), "Film".into(), mode);

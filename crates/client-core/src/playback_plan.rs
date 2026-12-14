@@ -5,7 +5,7 @@
 //! copy, then transcoding. The caller still owns URL construction, stream
 //! authentication, and open-failure fallback.
 
-use jellyfin_api::{DeviceProfile, MediaSourceInfo, PlaybackInfoResponse};
+use jellyfin_api::{DeviceProfile, MediaSourceInfo, PlaybackInfoResponse, playback_container};
 
 pub use crate::profile_match::{direct_play_match, direct_stream_profile_match};
 
@@ -122,7 +122,8 @@ pub fn select_playback_info_source_with_profile(
             let has_safe_container = media_source
                 .container
                 .as_deref()
-                .is_some_and(is_safe_container);
+                .and_then(playback_container)
+                .is_some();
             let method = PlaybackSourceCapabilities {
                 supports_direct_play: media_source.supports_direct_play && has_safe_container,
                 supports_direct_stream: media_source.supports_direct_stream && has_safe_container,
@@ -225,7 +226,8 @@ pub fn playback_info_candidates_for_profile_with_cap<'a>(
             let has_safe_container = media_source
                 .container
                 .as_deref()
-                .is_some_and(is_safe_container);
+                .and_then(playback_container)
+                .is_some();
             let direct_allowed = !cap.blocks_direct(media_source);
             let capabilities = PlaybackSourceCapabilities {
                 supports_direct_play: media_source.supports_direct_play
@@ -259,14 +261,6 @@ pub fn playback_info_candidates_for_profile_with_cap<'a>(
                 method,
             })
         })
-}
-
-// Keep in sync with jellyfin-api's private `is_safe_container` validation.
-fn is_safe_container(container: &str) -> bool {
-    !container.is_empty()
-        && container
-            .bytes()
-            .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'_'))
 }
 
 #[cfg(test)]

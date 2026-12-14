@@ -123,7 +123,7 @@ impl AboutInfo {
 /// Mirrors the location used by `device_id::load_or_create` so the path can be shown.
 /// The file holds a random identifier only; this shows its path, never its contents.
 fn device_id_path() -> Option<String> {
-    directories::ProjectDirs::from("org", "Jellyfin", "Kattri").map(|dirs| {
+    kattri_platform::app_dirs::AppDirs::get().map(|dirs| {
         dirs.config_local_dir()
             .join("device-id")
             .display()
@@ -713,7 +713,7 @@ fn general_page(ui: &mut Ui, app: &mut KattriApp, colors: Palette) {
             ],
         );
         let mut displayed_preset = match general.theme_preset {
-            ThemePreset::Light | ThemePreset::System => ThemePreset::JellyfinDark,
+            ThemePreset::System => ThemePreset::JellyfinDark,
             preset => preset,
         };
         let previous_preset = displayed_preset;
@@ -731,18 +731,17 @@ fn general_page(ui: &mut Ui, app: &mut KattriApp, colors: Palette) {
                     ThemePreset::WarmDark,
                     ui_text(ids::SETTINGS_GENERAL_THEME_WARM_DARK),
                 ),
+                (ThemePreset::Light, "Light"),
             ],
         );
         if displayed_preset != previous_preset {
             general.theme_preset = displayed_preset;
         }
         crate::theme::set_current_preset(general.theme_preset);
-        // Light mode is retired; a saved Light or System preset previews as Jellyfin Dark.
         let default_preset = match general.theme_preset {
             ThemePreset::WarmDark => ThemePreset::WarmDark,
-            ThemePreset::JellyfinDark | ThemePreset::Light | ThemePreset::System => {
-                ThemePreset::JellyfinDark
-            }
+            ThemePreset::Light => ThemePreset::Light,
+            ThemePreset::JellyfinDark | ThemePreset::System => ThemePreset::JellyfinDark,
         };
         custom_theme_controls(
             ui,
@@ -1068,6 +1067,41 @@ fn custom_theme_controls(
     if !general.custom_theme_enabled {
         return;
     }
+    ui.horizontal_wrapped(|ui| {
+        ui.label("Quick presets:");
+        for (label, accent, bg, surface) in [
+            (
+                "Jetfin Red",
+                [0xE1, 0x1D, 0x2E],
+                [0x12, 0x0C, 0x0F],
+                [0x1C, 0x14, 0x18],
+            ),
+            (
+                "Ocean",
+                [0x38, 0xBD, 0xF8],
+                [0x0B, 0x13, 0x20],
+                [0x13, 0x1E, 0x30],
+            ),
+            (
+                "Emerald",
+                [0x34, 0xD3, 0x99],
+                [0x0B, 0x17, 0x13],
+                [0x12, 0x24, 0x1D],
+            ),
+            (
+                "Violet",
+                [0xA7, 0x8B, 0xFA],
+                [0x11, 0x0E, 0x1C],
+                [0x1B, 0x16, 0x2B],
+            ),
+        ] {
+            if ui.button(label).clicked() {
+                general.custom_accent = Some(accent);
+                general.custom_background = Some(bg);
+                general.custom_surface = Some(surface);
+            }
+        }
+    });
     custom_color_control(
         ui,
         "Accent color",

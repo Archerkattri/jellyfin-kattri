@@ -30,8 +30,7 @@ const LOCAL_PLAYLIST_FILE_NAME: &str = "local-playlist.txt";
 /// Folder that holds the profile index and each profile's settings file, or `None` when
 /// no per-user config folder is known.
 pub(crate) fn default_profiles_dir() -> Option<PathBuf> {
-    directories::ProjectDirs::from("org", "Jellyfin", "Kattri")
-        .map(|dirs| dirs.config_dir().join(PROFILES_DIR_NAME))
+    kattri_platform::app_dirs::AppDirs::get().map(|dirs| dirs.config_dir().join(PROFILES_DIR_NAME))
 }
 
 pub(crate) struct SettingsState {

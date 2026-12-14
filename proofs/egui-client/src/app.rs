@@ -1354,6 +1354,31 @@ mod auto_play_lifecycle_tests {
     }
 
     #[test]
+    fn adjacent_episode_uses_the_same_named_playable_version_after_reordering() {
+        let mut app = ready_app();
+        let mut first = app.playback_info.as_ref().expect("options").media_sources[0].clone();
+        let mut other = first.clone();
+        first.name = Some("Theatrical".into());
+        other.name = Some("Extended".into());
+        let mut options = app.playback_info.take().expect("options");
+        options.media_sources = vec![first, other];
+        app.adjacent_episode_version = Some(("movie".into(), "extended".into()));
+        assert_eq!(
+            app.chosen_playback_selection(&options)
+                .expect("selection")
+                .source_index,
+            1
+        );
+        app.auto_play.cancel();
+        assert_eq!(
+            app.chosen_playback_selection(&options)
+                .expect("selection")
+                .source_index,
+            0
+        );
+    }
+
+    #[test]
     fn no_pending_request_is_a_no_op() {
         let mut app = ready_app();
         app.auto_play.cancel();
@@ -2521,6 +2546,7 @@ pub struct KattriApp {
     /// The episode to play next in the series on screen.
     /// The version (media source index) the viewer picked for an item.
     preferred_source: Option<(String, usize)>,
+    adjacent_episode_version: Option<(String, String)>,
     /// Lyrics of the music track on screen.
     pub(crate) track_lyrics: Vec<jellyfin_api::LyricLine>,
     track_lyrics_request_id: u64,
@@ -3231,6 +3257,7 @@ impl KattriApp {
             episode_neighbors: None,
             shuffle_queue: None,
             preferred_source: None,
+            adjacent_episode_version: None,
             track_lyrics: Vec::new(),
             track_lyrics_request_id: 0,
             active_player_position: None,
@@ -3514,6 +3541,12 @@ impl KattriApp {
     /// Map the versioned settings schema to Jellyfin's playback negotiation.
     pub fn apply_settings(&mut self, settings: &kattri_settings::Settings) {
         self.playback_overrides = playback_overrides_from_settings(settings);
+    }
+
+    /// The viewer's size preference relative to the host's display scale.
+    #[cfg(target_os = "android")]
+    pub fn interface_zoom(&self) -> f32 {
+        self.interface_size.zoom_factor()
     }
 
     /// The log detail the viewer chose in Settings, applied to `kattri.log` while the app runs.
@@ -5410,12 +5443,22 @@ impl KattriApp {
         self.settings.save_if_changed(&before);
     }
 
-    /// Ask the server for intro and outro segments, but only when a skip switch is on (M2-08).
+    /// Ask the server for skip markers and credits for the Up Next card.
     /// The previous item's segments are dropped here.
     fn request_media_segments(&mut self, item_id: &str) {
         self.media_segments_request = None;
         self.loaded_media_segments = None;
-        if !segments_needed(&self.settings.settings().playback) {
+        let playback = &self.settings.settings().playback;
+        let credits_needed = playback.auto_play_next_episode
+            && self
+                .browse
+                .details
+                .selected_details
+                .as_ref()
+                .is_some_and(|item| {
+                    item.id == item_id && item.item_type.as_deref() == Some("Episode")
+                });
+        if !credits_needed && !segments_needed(playback) {
             return;
         }
         let request_id = self.allocate_request_id();
@@ -6833,6 +6876,16 @@ impl KattriApp {
         }
     }
 
+    #[cfg(any(target_os = "android", test))]
+    pub(crate) fn at_tv_root(&self) -> bool {
+        self.navigation.view == AppView::Home
+            && self.browse.details.selected_item_id.is_none()
+            && self.photo.selected_id.is_none()
+            && self.person.selected.is_none()
+            && self.quick_connect.is_none()
+            && !self.avatar_picker_open
+    }
+
     /// Reloads the home rows and library/collection tiles. Previous content stays visible while
     /// each request is pending.
     pub(crate) fn refresh_home(&mut self) {
@@ -7340,15 +7393,12 @@ impl KattriApp {
                 QueueItem::new(track.item_id.clone())
             })
             .collect::<Vec<_>>();
-        let first_id = queue_items.first().map(|item| item.id.clone());
         if queue_items.is_empty() || self.music_queue.add_album_and_play(queue_items).is_err() {
             self.album_tracks.error = Some(ErrorClass::Unexpected);
-        } else if let Some(first_id) = first_id {
+        } else {
             self.music_track_names.extend(names);
             self.album_tracks.error = None;
-            self.music_queue_position_ms = 0;
-            self.music_queue_resume.clear();
-            self.select_item(first_id);
+            self.schedule_current_music_track(ui_text(ids::MUSIC_STATUS_PREPARING_NEXT));
         }
     }
 
@@ -9920,6 +9970,7 @@ impl KattriApp {
         start_over: bool,
         requested_ticks: Option<i64>,
     ) {
+        self.adjacent_episode_version = None;
         if self.sync_play_can_send() {
             let start_ticks = requested_ticks
                 .map(|ticks| ticks.max(0))
@@ -10036,6 +10087,9 @@ impl KattriApp {
             details,
         };
         let outcome = self.auto_play.reduce(&observations);
+        if !self.auto_play.is_pending() {
+            self.adjacent_episode_version = None;
+        }
         match outcome {
             kattri_client_core::auto_play::AutoPlayOutcome::Idle
             | kattri_client_core::auto_play::AutoPlayOutcome::Waiting => {}
@@ -10306,7 +10360,7 @@ impl KattriApp {
         else {
             return false;
         };
-        self.play_item(previous, false);
+        self.play_adjacent_episode(playing_item_id, previous);
         true
     }
 
@@ -10318,8 +10372,37 @@ impl KattriApp {
         else {
             return false;
         };
-        self.play_item(next, false);
+        self.play_adjacent_episode(playing_item_id, next);
         true
+    }
+
+    fn play_adjacent_episode(&mut self, playing_item_id: &str, target: String) {
+        let version = self
+            .active_playback
+            .as_ref()
+            .filter(|active| {
+                active.item_id == playing_item_id
+                    && active.options_request_id == self.playback_request_id
+            })
+            .and_then(|active| {
+                self.playback_info
+                    .as_ref()?
+                    .media_sources
+                    .get(active.selection.source_index)?
+                    .name
+                    .as_deref()
+            })
+            .map(str::trim)
+            .filter(|name| !name.is_empty())
+            .map(str::to_owned);
+        self.play_item(target.clone(), false);
+        if self
+            .auto_play
+            .pending()
+            .is_some_and(|request| request.item_id == target)
+        {
+            self.adjacent_episode_version = version.map(|version| (target, version));
+        }
     }
 
     /// The source and method playback uses: the version the viewer picked when this device can
@@ -10332,6 +10415,21 @@ impl KattriApp {
         if let Some(index) = self.preferred_source_index()
             && let Some(selection) = playback_info_candidates_for_profile(info, profile)
                 .find(|selection| selection.source_index == index)
+        {
+            return Some(selection);
+        }
+        if let Some((item_id, version)) = &self.adjacent_episode_version
+            && self
+                .auto_play
+                .pending()
+                .is_some_and(|request| request.item_id == *item_id)
+            && let Some(selection) =
+                playback_info_candidates_for_profile(info, profile).find(|selection| {
+                    info.media_sources[selection.source_index]
+                        .name
+                        .as_deref()
+                        .is_some_and(|name| name.trim().eq_ignore_ascii_case(version))
+                })
         {
             return Some(selection);
         }
@@ -10944,7 +11042,7 @@ impl KattriApp {
             return;
         }
         self.cached_ambient_attempted = true;
-        let Some(path) = directories::ProjectDirs::from("org", "Jellyfin", "Kattri")
+        let Some(path) = kattri_platform::app_dirs::AppDirs::get()
             .map(|dirs| dirs.cache_dir().join("last_ambient.png"))
         else {
             return;
@@ -11318,6 +11416,26 @@ impl KattriApp {
             self.music_queue_auto_play_item_id = None;
             self.music_queue_notice = None;
         }
+    }
+
+    /// External players handle their own playback controls. Keep group and music queues
+    /// on the embedded player where Jetfin can coordinate them.
+    pub fn external_video_player_enabled(&self) -> bool {
+        self.playback_settings().external_player
+            && !self.sync_play_can_send()
+            && self.sync_play_auto_target.is_none()
+            && self.music_queue_auto_play_item_id.is_none()
+            && self
+                .browse
+                .details
+                .selected_details
+                .as_ref()
+                .is_some_and(|item| {
+                    matches!(
+                        item.item_type.as_deref(),
+                        Some("Movie" | "Episode" | "Video")
+                    )
+                })
     }
 
     /// Once this exact request has loaded, failures need position-aware recovery.
@@ -13692,7 +13810,7 @@ impl KattriApp {
                     self.cached_ambient_backdrop = Some(texture.clone());
                     if let (Some(worker), Some(path)) = (
                         self.worker.as_ref(),
-                        directories::ProjectDirs::from("org", "Jellyfin", "Kattri")
+                        kattri_platform::app_dirs::AppDirs::get()
                             .map(|dirs| dirs.cache_dir().join("last_ambient.png")),
                     ) {
                         let _ = worker.save_cached_ambient(path, width, height, rgba);
@@ -14919,7 +15037,10 @@ fn segments_needed(playback: &kattri_settings::PlaybackSettings) -> bool {
         playback.auto_skip_outro,
         playback.outro_delay_ms,
     )
-    .is_ok_and(|skip| skip.fetch_needed())
+    .is_ok_and(|skip| {
+        skip.with_extra_buttons(playback.show_extra_skip_buttons)
+            .fetch_needed()
+    })
 }
 
 fn playback_overrides_from_settings(
@@ -15034,6 +15155,9 @@ impl KattriApp {
         self.poll_search_debounce(now);
         self.poll_keymap_file(ctx, now);
         crate::theme::apply_with_general_settings(ctx, &self.settings.settings().general);
+        // The Android host fits the physical TV surface. A second zoom request here
+        // would alternate with that scale and replace the incoming viewport each frame.
+        #[cfg(not(target_os = "android"))]
         if self.tv_mode {
             let target_zoom = self.interface_size.zoom_factor() * 1.25;
             if (ctx.zoom_factor() - target_zoom).abs() > f32::EPSILON {
@@ -17396,6 +17520,10 @@ mod music_queue_app_tests {
         );
         assert_eq!(
             app.browse.details.selected_item_id.as_deref(),
+            Some("track-1")
+        );
+        assert_eq!(
+            app.music_queue_auto_play_item_id.as_deref(),
             Some("track-1")
         );
         assert_eq!(

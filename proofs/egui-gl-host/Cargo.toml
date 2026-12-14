@@ -10,6 +10,11 @@ description = "Minimal custom winit/glutin host lifecycle proof for egui and Ope
 name = "jellyfin-kattri"
 path = "src/main.rs"
 
+[lib]
+name = "jetfin_tv"
+crate-type = ["cdylib"]
+test = false
+
 [dependencies]
 egui = { version = "=0.37.0", features = ["default_fonts"] }
 egui-winit = { version = "=0.37.0", default-features = false, features = ["accesskit", "clipboard", "wayland", "x11"] }
@@ -31,6 +36,11 @@ winit = { version = "=0.30.13", default-features = false, features = ["rwh_06", 
 tracing = "=0.1.44"
 directories = "6"
 jiff = "0.2"
+
+[target.'cfg(target_os = "android")'.dependencies]
+winit = { version = "=0.30.13", default-features = false, features = ["rwh_06", "android-native-activity"] }
+jni = "0.22"
+rustls-platform-verifier = "=0.7.1"
 
 [target.'cfg(windows)'.dependencies]
 windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_Graphics_Gdi"] }

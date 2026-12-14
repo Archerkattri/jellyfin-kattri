@@ -126,7 +126,7 @@ usage_text() {
   cat <<'USAGE'
 usage: JellyfinKattri-<version>-linux.run [--system] [--uninstall]
 
-Installs the Jellyfin Kattri AppImage for this machine.
+Installs the Jetfin AppImage for this machine.
 
   (no option)   install for the current user under $HOME/.local
   --system      install under /opt for every user (must run as root)
@@ -235,7 +235,7 @@ install_app() {
   resolve_self
   detect_arch
   extract_payload
-  echo "==> installing Jellyfin Kattri $VERSION into $OPT_DIR"
+  echo "==> installing Jetfin $VERSION into $OPT_DIR"
   mkdir -p "$OPT_DIR" "$DESKTOP_DIR" "$(dirname "$BIN_LINK")"
   # Copy beside the destination and rename, so an AppImage that is running from the
   # old path is replaced atomically instead of being written through.
@@ -253,7 +253,7 @@ install_app() {
 [Desktop Entry]
 Type=Application
 Version=1.4
-Name=Jellyfin Kattri
+Name=Jetfin
 GenericName=Media client
 Comment=Native Jellyfin client
 Exec="$BIN_LINK" %u

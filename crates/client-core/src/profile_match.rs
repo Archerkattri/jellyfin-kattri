@@ -2,6 +2,7 @@
 
 use jellyfin_api::{
     CodecProfile, DeviceProfile, DirectPlayProfile, MediaSourceInfo, MediaStreamInfo,
+    playback_container,
 };
 
 use crate::playback_plan::DirectPlayProfileMatch;
@@ -84,10 +85,7 @@ pub fn direct_stream_profile_match(profile: &DeviceProfile, source: &MediaSource
 }
 
 fn source_tuple(source: &MediaSourceInfo) -> Option<SourceTuple<'_>> {
-    let container = source.container.as_deref()?.trim();
-    if container.is_empty() {
-        return None;
-    }
+    let container = playback_container(source.container.as_deref()?)?;
     let streams = source.media_streams.as_deref()?;
     let video = streams.iter().find(|stream| stream_kind(stream, "Video"));
     let audios: Vec<_> = streams
@@ -385,6 +383,15 @@ mod tests {
                 &profile,
                 &source(Some("MKV"), Some(("H264", 8, "SDR")), Some("AAC"))
             ),
+            DirectPlayProfileMatch::ValidatedPass
+        );
+    }
+
+    #[test]
+    fn grouped_iso_media_container_matches_aac_audio_profile() {
+        let source = source(Some("mov,mp4,m4a,3gp,3g2,mj2"), None, Some("aac"));
+        assert_eq!(
+            direct_play_match(&baseline_device_profile(), &source),
             DirectPlayProfileMatch::ValidatedPass
         );
     }

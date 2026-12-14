@@ -17,8 +17,7 @@ const SERVERS_FILE_NAME: &str = "servers.json";
 
 /// File that holds the saved servers, or `None` when no per-user config folder is known.
 pub(crate) fn default_servers_path() -> Option<PathBuf> {
-    directories::ProjectDirs::from("org", "Jellyfin", "Kattri")
-        .map(|dirs| dirs.config_dir().join(SERVERS_FILE_NAME))
+    kattri_platform::app_dirs::AppDirs::get().map(|dirs| dirs.config_dir().join(SERVERS_FILE_NAME))
 }
 
 pub(crate) struct SavedServers {
