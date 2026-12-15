@@ -4175,6 +4175,18 @@ impl ApplicationHandler<HostEvent> for HostApp<'_> {
                         .map_or(deadline, |current| current.min(deadline)),
                 );
             }
+            #[cfg(debug_assertions)]
+            if let Some(dir) = std::env::var_os("KATTRI_DEBUG_DIR").map(std::path::PathBuf::from) {
+                if dir.join("commands.txt").exists() || dir.join("screenshot.request").exists() {
+                    host.window.request_redraw();
+                } else {
+                    let deadline = Instant::now() + Duration::from_millis(120);
+                    self.redraw_at = Some(
+                        self.redraw_at
+                            .map_or(deadline, |current| current.min(deadline)),
+                    );
+                }
+            }
             if let Some(deadline) = host.sync_play_bridge.retry_at() {
                 self.redraw_at = Some(
                     self.redraw_at

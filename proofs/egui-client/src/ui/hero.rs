@@ -250,13 +250,24 @@ impl HeroBanner {
         let block_bottom = layout.button_top - 18.0;
         let overview = item.overview.map(str::trim).filter(|text| !text.is_empty());
 
+        let hero_text = if palette.background.r() > 128 {
+            Color32::from_rgb(0xF8, 0xFA, 0xFC)
+        } else {
+            palette.text
+        };
+        let hero_muted = if palette.background.r() > 128 {
+            Color32::from_rgb(0xDC, 0xE2, 0xEE)
+        } else {
+            palette.muted
+        };
+
         let mut overview_top = block_bottom;
         if let Some(text) = overview {
             let galley = layout_text(
                 &painter,
                 text,
                 FontId::proportional(layout.overview_size),
-                palette.muted.gamma_multiply(alpha),
+                hero_muted.gamma_multiply(alpha),
                 layout.text_width,
                 opts.overview_lines.max(1),
             );
@@ -264,7 +275,7 @@ impl HeroBanner {
             painter.galley(
                 Pos2::new(layout.left, overview_top),
                 galley,
-                palette.muted.gamma_multiply(alpha),
+                hero_muted.gamma_multiply(alpha),
             );
         }
         let subtitle = item.subtitle.map(str::trim).filter(|text| !text.is_empty());
@@ -274,7 +285,7 @@ impl HeroBanner {
             block_bottom
         };
         if let Some(sub) = subtitle {
-            let sub_color = palette.text.gamma_multiply(alpha * 0.88);
+            let sub_color = hero_text.gamma_multiply(alpha * 0.88);
             let sub_galley = layout_text(
                 &painter,
                 sub,
@@ -316,7 +327,7 @@ impl HeroBanner {
                 &painter,
                 item.title,
                 FontId::proportional(layout.title_size),
-                palette.text.gamma_multiply(alpha),
+                hero_text.gamma_multiply(alpha),
                 layout.text_width,
                 2,
             );
@@ -324,17 +335,22 @@ impl HeroBanner {
             painter.galley(
                 Pos2::new(layout.left, title_top),
                 title_galley,
-                palette.text.gamma_multiply(alpha),
+                hero_text.gamma_multiply(alpha),
             );
         }
 
+        let play_fg = if palette.background.r() > 128 {
+            Color32::WHITE
+        } else {
+            palette.background
+        };
         let play = ui.put(
             layout.play_rect,
             egui::Button::new(
                 RichText::new(ui_text(ids::PLAYBACK_BUTTON_PLAY))
                     .size(18.0)
                     .strong()
-                    .color(palette.background),
+                    .color(play_fg),
             )
             .fill(palette.accent)
             .stroke(Stroke::NONE)
@@ -343,14 +359,24 @@ impl HeroBanner {
         );
         let mut info = false;
         if let Some(info_rect) = layout.info_rect {
+            let (info_fill, info_stroke) = if palette.background.r() > 128 {
+                (
+                    Color32::from_black_alpha(128),
+                    Stroke::new(1.0, Color32::from_white_alpha(64)),
+                )
+            } else {
+                (Color32::from_white_alpha(46), Stroke::NONE)
+            };
             info = ui
                 .put(
                     info_rect,
                     egui::Button::new(
-                        RichText::new(ui_text(ids::HERO_BUTTON_MORE_INFO)).size(18.0),
+                        RichText::new(ui_text(ids::HERO_BUTTON_MORE_INFO))
+                            .size(18.0)
+                            .color(hero_text),
                     )
-                    .fill(Color32::from_white_alpha(46))
-                    .stroke(Stroke::NONE)
+                    .fill(info_fill)
+                    .stroke(info_stroke)
                     .corner_radius(egui::CornerRadius::same((BUTTON_H / 2.0) as u8))
                     .min_size(info_rect.size()),
                 )
@@ -432,28 +458,38 @@ fn hero_alpha(now: f64, changed_at: f64, duration: f32, reduce_motion: bool) -> 
 
 /// Darkens the left side (behind the text) and the bottom edge, fading to transparent.
 fn paint_scrim(painter: &egui::Painter, rect: Rect, alpha: f32, page: Color32) {
-    // Light themes need a light text backing as well; the image must not reverse contrast.
-    let scrim = if page.r() > 128 {
-        Color32::from_white_alpha(235)
-    } else {
-        Color32::from_black_alpha(190)
-    };
-    let dark = scrim.gamma_multiply(alpha);
+    // Keep a dark cinematic scrim behind hero artwork and ClearLogos even in light mode,
+    // avoiding a milky white vignette while gently blending only the bottom edge into the page.
+    let dark = Color32::from_black_alpha(190).gamma_multiply(alpha);
     let clear = Color32::TRANSPARENT;
-    // The bottom fades into the page colour so the hero melts into the shelves below.
     let page_solid = page.gamma_multiply(alpha);
 
     let left_band = Rect::from_min_max(
         rect.left_top(),
-        Pos2::new(rect.left() + rect.width() * 0.6, rect.bottom()),
+        Pos2::new(rect.left() + rect.width() * 0.58, rect.bottom()),
     );
     gradient_quad(painter, left_band, [dark, clear, clear, dark]);
 
-    let bottom_band = Rect::from_min_max(
-        Pos2::new(rect.left(), rect.top() + rect.height() * 0.45),
-        rect.right_bottom(),
-    );
-    gradient_quad(painter, bottom_band, [clear, clear, page_solid, page_solid]);
+    if page.r() > 128 {
+        let lower_dark = Color32::from_black_alpha(150).gamma_multiply(alpha);
+        let text_band = Rect::from_min_max(
+            Pos2::new(rect.left(), rect.top() + rect.height() * 0.45),
+            Pos2::new(rect.right(), rect.top() + rect.height() * 0.90),
+        );
+        gradient_quad(painter, text_band, [clear, clear, lower_dark, lower_dark]);
+
+        let edge_band = Rect::from_min_max(
+            Pos2::new(rect.left(), rect.top() + rect.height() * 0.88),
+            rect.right_bottom(),
+        );
+        gradient_quad(painter, edge_band, [clear, clear, page_solid, page_solid]);
+    } else {
+        let bottom_band = Rect::from_min_max(
+            Pos2::new(rect.left(), rect.top() + rect.height() * 0.45),
+            rect.right_bottom(),
+        );
+        gradient_quad(painter, bottom_band, [clear, clear, page_solid, page_solid]);
+    }
 }
 
 #[cfg(test)]

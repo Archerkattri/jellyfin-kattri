@@ -148,15 +148,15 @@ pub fn palette_for(preset: ThemePreset) -> Palette {
                 danger: DANGER_TEXT,
             },
             ThemePreset::Light => Palette {
-                background: Color32::from_rgb(0xF4, 0xF5, 0xF7),
-                panel: Color32::from_rgb(0xFF, 0xFF, 0xFF),
-                raised: Color32::from_rgb(0xE6, 0xE8, 0xEE),
-                text: Color32::from_rgb(0x12, 0x13, 0x18),
-                muted: Color32::from_rgb(0x55, 0x5B, 0x68),
-                accent: Color32::from_rgb(0xC4, 0x12, 0x18),
-                focus: Color32::from_rgb(0x1F, 0x29, 0x37),
-                divider: Color32::from_rgb(0xD0, 0xD4, 0xDD),
-                warning: Color32::from_rgb(0x9A, 0x58, 0x00),
+                background: Color32::from_rgb(0xE8, 0xEC, 0xF2),
+                panel: Color32::from_rgb(0xF5, 0xF7, 0xFA),
+                raised: Color32::from_rgb(0xDC, 0xE2, 0xEC),
+                text: Color32::from_rgb(0x13, 0x16, 0x1E),
+                muted: Color32::from_rgb(0x4F, 0x58, 0x6B),
+                accent: Color32::from_rgb(0xC8, 0x16, 0x1D),
+                focus: Color32::from_rgb(0x1E, 0x29, 0x3B),
+                divider: Color32::from_rgb(0xC4, 0xCC, 0xD9),
+                warning: Color32::from_rgb(0x7A, 0x42, 0x00),
                 danger: Color32::from_rgb(0xB9, 0x1C, 0x1C),
             },
             ThemePreset::WarmDark => Palette {
@@ -434,7 +434,7 @@ fn apply_to_context(
         } else if preset == ThemePreset::WarmDark {
             Color32::from_rgb(0x4A, 0x35, 0x28)
         } else if light_mode {
-            colors.raised
+            Color32::from_rgb(0xCF, 0xD7, 0xE4)
         } else {
             HOVER_FILL
         };
@@ -443,7 +443,7 @@ fn apply_to_context(
         } else {
             match preset {
                 ThemePreset::WarmDark => Color32::from_rgb(0x4A, 0x35, 0x28),
-                ThemePreset::Light => Color32::from_rgb(0xDC, 0xE2, 0xEE),
+                ThemePreset::Light => Color32::from_rgb(0xC2, 0xCC, 0xDC),
                 ThemePreset::JellyfinDark | ThemePreset::System => SELECTION_BLUE,
             }
         };
@@ -463,7 +463,7 @@ fn apply_to_context(
         } else if preset == ThemePreset::WarmDark {
             Color32::from_rgba_unmultiplied(0x27, 0x1B, 0x16, 242)
         } else if light_mode {
-            Color32::from_rgba_unmultiplied(0xFF, 0xFF, 0xFF, 246)
+            Color32::from_rgba_unmultiplied(0xF5, 0xF7, 0xFA, 248)
         } else {
             Color32::from_rgba_unmultiplied(24, 26, 32, 242)
         };
@@ -504,7 +504,8 @@ fn apply_to_context(
         style.visuals.widgets.inactive.weak_bg_fill = colors.raised;
         style.visuals.widgets.inactive.fg_stroke.color = colors.text;
         // A hairline outlines text fields and checkboxes, which otherwise vanish on the page.
-        style.visuals.widgets.inactive.bg_stroke = Stroke::new(1.0, HAIRLINE);
+        style.visuals.widgets.inactive.bg_stroke =
+            Stroke::new(1.0, if light_mode { colors.divider } else { HAIRLINE });
         style.visuals.widgets.hovered.bg_fill = hover_fill;
         style.visuals.widgets.hovered.weak_bg_fill = hover_fill;
         style.visuals.widgets.hovered.fg_stroke.color = colors.text;

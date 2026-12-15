@@ -58,18 +58,24 @@ impl AmbientBackdrop {
         paint_scrim(&painter, rect, palette);
     }
 
-    /// Subtle dark cinematic ambient glow when no server backdrop image is cached yet.
+    /// Subtle cinematic ambient glow when no server backdrop image is cached yet.
     pub fn paint_fallback_glow(ui: &egui::Ui, rect: Rect, palette: Palette) {
         if rect.width() <= 0.0 || rect.height() <= 0.0 {
             return;
         }
         let painter = ui.painter_at(rect);
         let is_light = palette.background.r() > 128;
-        if is_light {
-            return;
-        }
-        let top_left = Color32::from_rgba_unmultiplied(64, 20, 42, 95);
-        let top_right = Color32::from_rgba_unmultiplied(18, 38, 66, 70);
+        let (top_left, top_right) = if is_light {
+            (
+                Color32::from_rgba_unmultiplied(216, 40, 56, 28),
+                Color32::from_rgba_unmultiplied(44, 102, 210, 22),
+            )
+        } else {
+            (
+                Color32::from_rgba_unmultiplied(64, 20, 42, 95),
+                Color32::from_rgba_unmultiplied(18, 38, 66, 70),
+            )
+        };
         let bottom = palette.background;
         gradient_quad(&painter, rect, [top_left, top_right, bottom, bottom]);
     }
@@ -84,24 +90,32 @@ fn transition_alpha(now: f64, changed_at: f64, reduced_motion: bool) -> f32 {
 }
 
 fn paint_scrim(painter: &egui::Painter, rect: Rect, palette: Palette) {
-    let dark = if palette.background.r() > 128 {
-        Color32::from_white_alpha(235)
+    let is_light = palette.background.r() > 128;
+    let dark = if is_light {
+        Color32::from_rgba_unmultiplied(
+            palette.background.r(),
+            palette.background.g(),
+            palette.background.b(),
+            175,
+        )
     } else {
         Color32::from_black_alpha(205)
     };
     let clear = Color32::TRANSPARENT;
+    let left_ratio = if is_light { 0.52 } else { 0.72 };
+    let bottom_start = if is_light { 0.58 } else { 0.28 };
     gradient_quad(
         painter,
         Rect::from_min_max(
             rect.left_top(),
-            egui::pos2(rect.left() + rect.width() * 0.72, rect.bottom()),
+            egui::pos2(rect.left() + rect.width() * left_ratio, rect.bottom()),
         ),
         [dark, clear, clear, dark],
     );
     gradient_quad(
         painter,
         Rect::from_min_max(
-            egui::pos2(rect.left(), rect.top() + rect.height() * 0.28),
+            egui::pos2(rect.left(), rect.top() + rect.height() * bottom_start),
             rect.right_bottom(),
         ),
         [clear, clear, palette.background, palette.background],

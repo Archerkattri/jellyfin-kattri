@@ -251,7 +251,7 @@ pub fn draw(root: &mut egui::Ui, app: &mut KattriApp, window_width: f32) {
         bg_painter.rect_filled(bg_rect, 0.0, colors.background);
         if show_ambient {
             let backdrop = app.ambient_texture();
-            if !connected && backdrop.is_none() {
+            if backdrop.is_none() {
                 crate::ui::ambient::AmbientBackdrop::paint_fallback_glow(root, bg_rect, colors);
             }
             app.ambient_backdrop.paint(root, bg_rect, backdrop, colors);
@@ -260,6 +260,8 @@ pub fn draw(root: &mut egui::Ui, app: &mut KattriApp, window_width: f32) {
             } else if app.navigation.view == AppView::Library && backdrop.is_some() {
                 bg_painter.rect_filled(bg_rect, 0.0, colors.background.gamma_multiply(0.68));
             }
+        } else {
+            crate::ui::ambient::AmbientBackdrop::paint_fallback_glow(root, bg_rect, colors);
         }
     }
 
